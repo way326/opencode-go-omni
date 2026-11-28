@@ -1,6 +1,6 @@
 # Release Notes
 
-## 0.2.4 (unreleased)
+## 0.2.4 - 2026-11-28
 
 ### Unified Management Center page
 
