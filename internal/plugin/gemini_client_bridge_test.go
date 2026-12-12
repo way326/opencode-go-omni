@@ -174,13 +174,29 @@ func TestGeminiClientBridgeChatRouteKeepsMultiTurnAndTools(t *testing.T) {
 		t.Fatalf("buildGeminiClientRequest: %v", eErr)
 	}
 	body := decodeJSONObject(t, out)
-	if messages := dig(t, body, "messages").([]any); len(messages) < 5 {
+	if messages := dig(t, body, "messages").([]any); len(messages) != 4 {
 		t.Fatalf("messages = %d, want system, user, model and tool turns: %s", len(messages), out)
 	}
-	for _, marker := range []string{`"tool_calls"`, `"tool_call_id"`, "be brief", `"tools"`, `"max_tokens"`} {
-		if !bytes.Contains(out, []byte(marker)) {
-			t.Fatalf("%s lost: %s", marker, out)
+	for index, role := range []string{"system", "user", "assistant", "tool"} {
+		if got := dig(t, body, "messages", strconv.Itoa(index), "role"); got != role {
+			t.Fatalf("message %d role = %v, want %s", index, got, role)
 		}
+	}
+	callID, _ := dig(t, body, "messages", "2", "tool_calls", "0", "id").(string)
+	if callID == "" || dig(t, body, "messages", "3", "tool_call_id") != callID {
+		t.Fatalf("tool result was not paired with its call: %s", out)
+	}
+	if dig(t, body, "messages", "2", "content") != "calling" ||
+		dig(t, body, "messages", "2", "tool_calls", "0", "function", "name") != "lookup" ||
+		dig(t, body, "tools", "0", "function", "name") != "lookup" ||
+		dig(t, body, "messages", "0", "content", "0", "text") != "be brief" ||
+		dig(t, body, "max_tokens") != float64(64) {
+		t.Fatalf("Gemini request content was not preserved: %s", out)
+	}
+	arguments := dig(t, body, "messages", "2", "tool_calls", "0", "function", "arguments").(string)
+	result := dig(t, body, "messages", "3", "content").(string)
+	if decodeJSONObject(t, []byte(arguments))["q"] != "x" || decodeJSONObject(t, []byte(result))["result"] != "42" {
+		t.Fatalf("tool arguments or result changed: %s", out)
 	}
 }
 
