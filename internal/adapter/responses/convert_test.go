@@ -15,6 +15,34 @@ const respTextOnly = `{"id":"resp_t","object":"response","status":"completed","m
 	`"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi there"}]}],` +
 	`"usage":{"input_tokens":5,"output_tokens":6,"total_tokens":11}}`
 
+func TestConvertNonStreamToolSearchObjectArguments(t *testing.T) {
+	const completed = `{"output":[
+		{"type":"tool_search_call","execution":"server","status":"completed","arguments":{"query":"weather"}},
+		{"type":"tool_search_output","execution":"server","status":"completed","tools":[]},
+		{"type":"message","content":[{"type":"output_text","text":"Forecast ready"}]}
+	]}`
+	const clientCall = `{"output":[{"type":"tool_search_call","execution":"client","arguments":{"query":"weather"}}]}`
+	const invalidFunction = `{"output":[{"type":"function_call","arguments":{"city":"Shanghai"}}]}`
+	for _, format := range []string{"openai", "claude"} {
+		t.Run(format, func(t *testing.T) {
+			result, err := ConvertNonStreamResponse(format, 200, []byte(completed))
+			if err != nil || !strings.Contains(string(result), "Forecast ready") || strings.Contains(string(result), "tool_search") {
+				t.Fatalf("completed search conversion = %s, %v", result, err)
+			}
+			if _, err := ConvertNonStreamResponse(format, 200, []byte(clientCall)); err == nil || !strings.Contains(err.Message, `cannot represent "tool_search_call"`) {
+				t.Fatalf("client search error = %v", err)
+			}
+			if _, err := ConvertNonStreamResponse(format, 200, []byte(invalidFunction)); err == nil || !strings.Contains(err.Message, "arguments must be a string") {
+				t.Fatalf("function arguments error = %v", err)
+			}
+		})
+	}
+	result, err := ConvertNonStreamResponse("openai-response", 200, []byte(clientCall))
+	if err != nil || string(result) != clientCall {
+		t.Fatalf("native search result = %s, %v", result, err)
+	}
+}
+
 const respFunctionCall = `{"id":"resp_f","object":"response","status":"completed","model":"gpt-5.6-luna",` +
 	`"output":[{"type":"function_call","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"sf\"}"}],` +
 	`"usage":{"input_tokens":3,"output_tokens":4,"total_tokens":7}}`

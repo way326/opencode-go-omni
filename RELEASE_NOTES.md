@@ -1,5 +1,10 @@
 # Release Notes
 
+## 0.2.5 - 2026-12-12
+
+- Accept Responses tool-search history when translating requests for downstream models, preserving discovered tool definitions and subsequent calls.
+- Handle object arguments in non-streaming Responses tool-search output while retaining string validation for function calls.
+
 ## 0.2.4 - 2026-11-28
 
 ### Unified Management Center page

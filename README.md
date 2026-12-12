@@ -10,7 +10,7 @@ OpenCode Go Omni 是面向 [CLIProxyAPI（CPA）](https://github.com/router-for-
 - Anthropic Messages
 - Google Gemini GenerateContent
 
-**源码版本：`0.2.4`。最新已发布版本：[v0.2.4](https://github.com/way326/opencode-go-omni/releases/tag/v0.2.4)。** 请按操作系统和架构下载对应的 Release 压缩包。
+**源码版本：`0.2.5`。最新已发布版本：[v0.2.4](https://github.com/way326/opencode-go-omni/releases/tag/v0.2.4)。** 请按操作系统和架构下载对应的 Release 压缩包。
 
 > 不要同时启用本插件和原版 `opencode-go-cliproxyapi` 插件。两者注册相同的 `opencode-go` 提供方。
 
@@ -148,7 +148,7 @@ CPA 原生配额集成会使用所选凭据请求 `GET {base-url}/usage`，并�
 
 ## 构建与验证
 
-`go.mod` 指定 Go 1.26.11。构建共享库需要启用 CGO 并安装兼容的 C 编译器；运行时除 CPA 插件宿主外无需额外依赖。
+`go.mod` 指定 Go 1.26.12。构建共享库需要启用 CGO 并安装兼容的 C 编译器；运行时除 CPA 插件宿主外无需额外依赖。
 
 本地开发请使用 `debug` build tag：
 

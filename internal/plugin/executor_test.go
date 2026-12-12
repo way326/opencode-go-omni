@@ -460,7 +460,11 @@ func TestExecuteDeepSeekResponsesToolTurnReturnsReasoningToChatUpstream(t *testi
 		t.Fatalf("register: %v", err)
 	}
 
-	firstInput := []byte(`{"input":"上海天气如何？","tools":[{"type":"function","name":"weather","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}]}`)
+	firstInput := []byte(`{"input":[
+		{"type":"message","role":"user","content":"上海天气如何？"},
+		{"type":"tool_search_call","execution":"client","call_id":"search_weather","arguments":{"query":"weather"}},
+		{"type":"tool_search_output","execution":"client","call_id":"search_weather","status":"completed","tools":[{"type":"function","name":"weather","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}]}
+	]}`)
 	firstEnv := decodeEnv(t, mustHandle(t, m, "executor.execute", execReqBody("opencode-go/deepseek-v4.1-flash", "openai-response", firstInput, false)))
 	if !firstEnv.OK {
 		t.Fatalf("first turn failed: %+v", firstEnv.Error)
@@ -491,6 +495,11 @@ func TestExecuteDeepSeekResponsesToolTurnReturnsReasoningToChatUpstream(t *testi
 	}
 	if firstChat["model"] != "deepseek-v4.1-flash" {
 		t.Fatalf("first upstream model = %v", firstChat["model"])
+	}
+	tools, _ := firstChat["tools"].([]any)
+	firstMessages, _ := firstChat["messages"].([]any)
+	if len(tools) != 1 || len(firstMessages) != 1 || tools[0].(map[string]any)["function"].(map[string]any)["name"] != "weather" {
+		t.Fatalf("expected one discovered tool and only the user message: %v", firstChat)
 	}
 
 	output = append(output, map[string]any{

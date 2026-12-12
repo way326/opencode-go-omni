@@ -33,6 +33,30 @@ func reqWithInput(t *testing.T, input any, tools []RespTool, toolChoice any) *Re
 	return r
 }
 
+func TestNormalizeToolSearchHistory(t *testing.T) {
+	req := &ResponsesRequest{Input: json.RawMessage(`[
+		{"type":"tool_search_call","call_id":"search","arguments":{"query":"weather"}},
+		{"type":"tool_search_output","call_id":"search","tools":[{"type":"namespace","name":"weather","tools":[{"type":"function","name":"lookup"}]}]},
+		{"type":"function_call","call_id":"lookup","namespace":"weather","name":"lookup","arguments":"{}"},
+		{"type":"function_call_output","call_id":"lookup","output":"clear"}
+	]`)}
+	items, err := NewResponseTools().Normalize(req, "/v1/chat/completions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(req.Tools) != 1 || req.Tools[0].Name != "weather__lookup" {
+		t.Fatalf("unexpected tools: %+v", req.Tools)
+	}
+	if len(items) != 2 || items[0].Name != "weather__lookup" || items[0].Arguments != "{}" ||
+		items[0].CallID != "lookup" || items[1].CallID != "lookup" {
+		t.Fatalf("unexpected history: %+v", items)
+	}
+	invalid := &ResponsesRequest{Input: json.RawMessage(`[{"type":"function_call","arguments":{}}]`)}
+	if _, err := invalid.DecodeInputItems(); err == nil {
+		t.Fatal("accepted object arguments for function_call")
+	}
+}
+
 func TestIdentity(t *testing.T) {
 	var nilTools *ResponseTools
 	if got := nilTools.Identity("fn"); got != (responseToolIdentity{name: "fn"}) {
