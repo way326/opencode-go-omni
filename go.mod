@@ -4,7 +4,7 @@ go 1.26.12
 
 require (
 	github.com/router-for-me/CLIProxyAPI/v8 v8.0.28
-	github.com/tidwall/gjson v1.21.2
+	github.com/tidwall/gjson v1.21.3
 	github.com/tidwall/sjson v1.2.12
 	gopkg.in/yaml.v3 v3.0.1
 )
