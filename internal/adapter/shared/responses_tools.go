@@ -170,14 +170,18 @@ func (t *ResponseTools) Normalize(r *ResponsesRequest, target string) ([]RespIte
 	}
 	var conv []RespItem
 	for _, item := range items {
-		if item.Type == "additional_tools" {
+		switch item.Type {
+		case "additional_tools":
 			if item.Tools == nil {
 				return nil, errclass.Translation("additional_tools requires a tools array")
 			}
 			r.Tools = append(r.Tools, item.Tools...)
-			continue
+		case "tool_search_call":
+		case "tool_search_output":
+			r.Tools = append(r.Tools, item.Tools...)
+		default:
+			conv = append(conv, item)
 		}
-		conv = append(conv, item)
 	}
 	var flat []RespTool
 	for _, tool := range r.Tools {

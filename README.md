@@ -10,7 +10,7 @@ OpenCode Go Omni 是面向 [CLIProxyAPI（CPA）](https://github.com/router-for-
 - Anthropic Messages
 - Google Gemini GenerateContent
 
-**源码版本：`0.2.4`。最新已发布版本：[v0.2.4](https://github.com/way326/opencode-go-omni/releases/tag/v0.2.4)。** 请按操作系统和架构下载对应的 Release 压缩包。
+**源码版本：`0.2.5`。最新已发布版本：[v0.2.4](https://github.com/way326/opencode-go-omni/releases/tag/v0.2.4)。** 请按操作系统和架构下载对应的 Release 压缩包。
 
 > 不要同时启用本插件和原版 `opencode-go-cliproxyapi` 插件。两者注册相同的 `opencode-go` 提供方。
 

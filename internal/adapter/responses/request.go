@@ -117,7 +117,8 @@ func fromResponsesNormalized(upstreamModel string, sourceBody []byte, tools ...*
 				Type string `json:"type"`
 			}
 			_ = json.Unmarshal(item, &meta)
-			if meta.Type == "additional_tools" {
+			switch meta.Type {
+			case "additional_tools", "tool_search_call", "tool_search_output":
 				continue
 			}
 			var cv shared.RespItem

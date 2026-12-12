@@ -1153,6 +1153,22 @@ type RespItem struct {
 	Tools     []RespTool      `json:"tools,omitempty"`
 }
 
+func (item *RespItem) UnmarshalJSON(data []byte) error {
+	type wireItem RespItem
+	var decoded struct {
+		*wireItem
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	decoded.wireItem = (*wireItem)(item)
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	if item.Type == "tool_search_call" || len(decoded.Arguments) == 0 {
+		return nil
+	}
+	return json.Unmarshal(decoded.Arguments, &item.Arguments)
+}
+
 // MarshalJSON preserves the required input field of a custom call even when
 // the code is empty. Other item kinds keep their existing optional fields.
 func (item RespItem) MarshalJSON() ([]byte, error) {

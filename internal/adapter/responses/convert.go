@@ -22,11 +22,13 @@ type respTextPart struct {
 }
 
 type respOutputItem struct {
-	Type      string         `json:"type"` // message | function_call | ...
-	CallID    string         `json:"call_id"`
-	Name      string         `json:"name"`
-	Arguments string         `json:"arguments"`
-	Content   []respTextPart `json:"content"`
+	Type      string          `json:"type"` // message | function_call | ...
+	CallID    string          `json:"call_id"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+	Execution string          `json:"execution"`
+	Status    string          `json:"status"`
+	Content   []respTextPart  `json:"content"`
 }
 
 type respUsageIn struct {
@@ -154,7 +156,26 @@ func ccFinishFromStatus(status string, sawToolCall bool) string {
 // informational items are omittable per the compatibility policy.
 func respItemCarriesPayload(item respOutputItem) bool {
 	return len(item.Content) > 0 || item.Name != "" || item.CallID != "" ||
-		strings.TrimSpace(item.Arguments) != ""
+		shared.HasContent(item.Arguments)
+}
+
+func (item respOutputItem) functionArguments() (string, *errclass.Error) {
+	var arguments string
+	if len(item.Arguments) > 0 && json.Unmarshal(item.Arguments, &arguments) != nil {
+		return "", errclass.Translation("Responses function_call arguments must be a string")
+	}
+	return arguments, nil
+}
+
+func (item respOutputItem) unsupportedOutput() *errclass.Error {
+	if item.Type == "tool_search_call" || item.Type == "tool_search_output" {
+		if item.Execution == "server" && item.Status == "completed" {
+			return nil
+		}
+	} else if !respItemCarriesPayload(item) {
+		return nil
+	}
+	return errclass.Translation(fmt.Sprintf("%s output cannot represent %q output items", EndpointPath, item.Type))
 }
 
 // responsesToChat converts a Responses result into a Chat Completions
@@ -182,18 +203,21 @@ func responsesToChat(body []byte) ([]byte, *errclass.Error) {
 				}
 			}
 		case "function_call":
+			arguments, eErr := item.functionArguments()
+			if eErr != nil {
+				return nil, eErr
+			}
 			tc := shared.CCToolCall{ID: item.CallID, Type: "function"}
 			tc.Function.Name = item.Name
-			tc.Function.Arguments = shared.DefaultArgs(item.Arguments)
+			tc.Function.Arguments = shared.DefaultArgs(arguments)
 			msg.ToolCalls = append(msg.ToolCalls, tc)
 			sawToolCall = true
 		case "reasoning":
 			// Reasoning summaries have no Chat Completions equivalent and
 			// are omitted per the FR-005/FR-006 compatibility policy.
 		default:
-			if respItemCarriesPayload(item) {
-				return nil, errclass.Translation(fmt.Sprintf(
-					"%s output cannot represent %q output items", EndpointPath, item.Type))
+			if eErr := item.unsupportedOutput(); eErr != nil {
+				return nil, eErr
 			}
 		}
 	}
@@ -255,7 +279,11 @@ func responsesToClaude(body []byte) ([]byte, *errclass.Error) {
 				}
 			}
 		case "function_call":
-			input, eErr := shared.DecodeArgs(item.Arguments)
+			arguments, eErr := item.functionArguments()
+			if eErr != nil {
+				return nil, eErr
+			}
+			input, eErr := shared.DecodeArgs(arguments)
 			if eErr != nil {
 				return nil, eErr
 			}
@@ -267,9 +295,8 @@ func responsesToClaude(body []byte) ([]byte, *errclass.Error) {
 			// Reasoning summaries have no Messages equivalent and are
 			// omitted per the FR-005/FR-006 compatibility policy.
 		default:
-			if respItemCarriesPayload(item) {
-				return nil, errclass.Translation(fmt.Sprintf(
-					"%s output cannot represent %q output items", EndpointPath, item.Type))
+			if eErr := item.unsupportedOutput(); eErr != nil {
+				return nil, eErr
 			}
 		}
 	}
