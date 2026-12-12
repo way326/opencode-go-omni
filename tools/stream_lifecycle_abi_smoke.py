@@ -42,7 +42,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from abi_smoke import Buffer, Free, HostAPI, HostCall, PluginAPI, b64
+from abi_smoke import RPC_SCHEMA_VERSION, Buffer, Free, HostAPI, HostCall, PluginAPI, b64
 
 MODEL = "DeepSeek-v4.1-flash"
 OTHER_MODEL = "glm-5.3"
@@ -531,7 +531,7 @@ def main(argv):
         "listeners_started": 0,
     }
     try:
-        register = invoke("plugin.register", {"schema_version": 6, "config_yaml": b64(CONFIG_YAML)})
+        register = invoke("plugin.register", {"schema_version": RPC_SCHEMA_VERSION, "config_yaml": b64(CONFIG_YAML)})
         host.require(bool(register), "plugin.register returned an empty result")
         host.require(len(host.catalog_requests) >= 1, "plugin.register never fetched the in-memory catalog")
         for spec in case_specs():

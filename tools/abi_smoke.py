@@ -11,6 +11,8 @@ import json
 import sys
 import threading
 
+RPC_SCHEMA_VERSION = 12
+
 
 def b64(value):
     if isinstance(value, str):
@@ -155,13 +157,13 @@ def main(path):
 
     try:
         config_yaml = "api-keys:\n  - value: " + configured_key + "\n  - value: " + key + "\n"
-        reg = invoke("plugin.register", {"schema_version": 6, "config_yaml": b64(config_yaml)})
+        reg = invoke("plugin.register", {"schema_version": RPC_SCHEMA_VERSION, "config_yaml": b64(config_yaml)})
         expected_reference_id = "opencode-go-key-" + hashlib.sha256(key.encode()).hexdigest()
         assert len(auth_saves) == 2, auth_saves
         assert expected_reference_id in {record.get("id") for record in auth_saves}, auth_saves
         meta = reg["metadata"]
         assert meta.get("Name", meta.get("name")) == "opencode-go-omni"
-        assert reg["schema_version"] == 6
+        assert reg["schema_version"] == RPC_SCHEMA_VERSION, reg["schema_version"]
         capabilities = reg["capabilities"]
         assert capabilities["auth_provider"] is False, "plugin must not advertise OAuth login"
         assert all(capabilities[name] for name in ("model_provider", "executor", "management_api"))
@@ -265,7 +267,7 @@ def main(path):
         assert calls.count("host.http.do_stream") == upstream_calls, "missing credential contacted upstream"
         assert key not in json.dumps(missing_error) and configured_key not in json.dumps(missing_error)
         assert not failures, failures
-        print(json.dumps({"abi": 1, "schema": 6, "catalog_models": len(records), "advertises_oauth": capabilities["auth_provider"], "credential_shapes": list(credential_shapes) + ["reference_only"], "reference_auth_saves": len(auth_saves), "selected_key_differs_from_config_sibling": key != configured_key, "quota_buckets": len(buckets), "quota_credential_shapes": 4, "v2_tasks_seen": len(v2_seen), "v2_opaque_rejected": True, "stream_chunks": stream_chunks, "host_calls": len(calls), "network_requests": 0, "listeners_started": 0, "result": "PASS"}))
+        print(json.dumps({"abi": 1, "schema": reg["schema_version"], "catalog_models": len(records), "advertises_oauth": capabilities["auth_provider"], "credential_shapes": list(credential_shapes) + ["reference_only"], "reference_auth_saves": len(auth_saves), "selected_key_differs_from_config_sibling": key != configured_key, "quota_buckets": len(buckets), "quota_credential_shapes": 4, "v2_tasks_seen": len(v2_seen), "v2_opaque_rejected": True, "stream_chunks": stream_chunks, "host_calls": len(calls), "network_requests": 0, "listeners_started": 0, "result": "PASS"}))
     finally:
         plug.shutdown()
     assert not held, "host callback buffers leaked"
