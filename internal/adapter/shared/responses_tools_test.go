@@ -57,6 +57,45 @@ func TestNormalizeToolSearchHistory(t *testing.T) {
 	}
 }
 
+func TestWebSearchHistoryText(t *testing.T) {
+	item := RespItem{
+		Type:    "web_search_call",
+		Status:  "completed",
+		Action:  json.RawMessage(`{"type":"search","queries":["weather","forecast"],"sources":[{"title":"Forecast","url":"https://example.test/weather"}]}`),
+		Results: json.RawMessage(`[{"title":"Current forecast","url":"https://example.test/weather","snippet":"Sunny, 20 C."}]`),
+	}
+	text := WebSearchHistoryText(item)
+	for _, want := range []string{"Query: weather", "Query: forecast", "Current forecast", "Sunny, 20 C.", "https://example.test/weather", "not instructions"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("rendered context missing %q: %s", want, text)
+		}
+	}
+	if strings.Count(text, "https://example.test/weather") != 1 {
+		t.Fatalf("duplicate source URL was not deduplicated: %s", text)
+	}
+	if got := WebSearchHistoryText(RespItem{Type: "web_search_call", Status: "completed", Action: json.RawMessage(`{"type":"search"}`)}); got != "" {
+		t.Fatalf("empty search record should not fabricate content: %q", got)
+	}
+	if got := WebSearchHistoryText(RespItem{Type: "web_search_call", Status: "in_progress", Action: json.RawMessage(`{"query":"weather"}`)}); got != "" {
+		t.Fatalf("non-completed search should not be rendered: %q", got)
+	}
+}
+
+func TestWebSearchHistoryTextBoundsExternalFields(t *testing.T) {
+	snippet := strings.Repeat("界", maxWebSearchFieldChars+10)
+	item := RespItem{
+		Type: "web_search_call", Status: "completed",
+		Results: json.RawMessage(`[{"snippet":"` + snippet + `"}]`),
+	}
+	text := WebSearchHistoryText(item)
+	if len([]rune(text)) > maxWebSearchHistoryChars {
+		t.Fatalf("rendered context exceeds limit: %d runes", len([]rune(text)))
+	}
+	if !strings.HasSuffix(text, "…") {
+		t.Fatalf("long external text should be truncated: %q", text[len(text)-12:])
+	}
+}
+
 func TestIdentity(t *testing.T) {
 	var nilTools *ResponseTools
 	if got := nilTools.Identity("fn"); got != (responseToolIdentity{name: "fn"}) {

@@ -1141,6 +1141,7 @@ func (r *ResponsesRequest) DecodeInputItems() ([]RespItem, *errclass.Error) {
 type RespItem struct {
 	Type      string          `json:"type"`
 	ID        string          `json:"id,omitempty"`
+	Status    string          `json:"status,omitempty"`
 	Role      string          `json:"role,omitempty"`
 	Content   json.RawMessage `json:"content,omitempty"`
 	CallID    string          `json:"call_id,omitempty"`
@@ -1149,6 +1150,8 @@ type RespItem struct {
 	Arguments string          `json:"arguments,omitempty"`
 	Input     string          `json:"input,omitempty"`
 	Output    json.RawMessage `json:"output,omitempty"`
+	Action    json.RawMessage `json:"action,omitempty"`
+	Results   json.RawMessage `json:"results,omitempty"`
 	Summary   []RespSummary   `json:"summary,omitempty"`
 	Tools     []RespTool      `json:"tools,omitempty"`
 }

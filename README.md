@@ -33,6 +33,12 @@ OpenCode Go Omni 是面向 [CLIProxyAPI（CPA）](https://github.com/router-for-
 
 ## 安装
 
+### CPA 插件商店
+
+官方目录收录后，在 CPA Management Center 的插件商店搜索 **OpenCode Go Omni**（`opencode-go-omni`），安装后按下方配置添加 OpenCode Go API Key。收录前可按下面的步骤手动安装。
+
+### 手动安装
+
 1. `0.2.5` 发布后，从 [v0.2.5 Release](https://github.com/way326/opencode-go-omni/releases/tag/v0.2.5) 下载与系统和 CPU 架构匹配的压缩包。发布前，请按[构建与验证](#构建与验证)从 `0.2.5` 源码构建插件。
 2. 解压共享库，并放入 CPA 配置的插件目录。常见文件名为 Windows 的 `opencode-go-omni.dll`、Linux 的 `opencode-go-omni.so`、macOS 的 `opencode-go-omni.dylib`。
 3. 将下方配置合并到 CPA 的 `config.yaml`，并确认插件已启用。
@@ -169,6 +175,8 @@ Windows Release 包装可参考 `build.ps1`；跨平台 Release 压缩包由 Git
 
 ## 兼容性与许可证
 
-插件 ABI 1 / RPC schema 12。本版本使用的 CPA 插件 SDK 版本固定在 [`go.mod`](go.mod) 中。v0.2.3 曾在隔离环境中通过官方 CLIProxyAPI v8.1.2 冒烟测试；这不替代在你的实际部署环境中进行验证。
+插件 ABI 1 / RPC schema 12。本版本使用的 CPA 插件 SDK 版本固定在 [`go.mod`](go.mod) 中。
+
+`v0.2.4` 的 Windows x64 公开发布包已在官方 CPA `v8.1.23` 上通过候选商店目录安装、模型发现、Chat Completions 流式响应、额度与设置页面资源、额度刷新和卸载验收。测试使用隔离 CPA 实例和模拟 OpenCode Go 上游。
 
 本项目采用 MIT 许可证，详见 [LICENSE](LICENSE)。项目由 [massiveits/opencode-go-cliproxyapi](https://github.com/massiveits/opencode-go-cliproxyapi) 派生并持续维护，基于上游提交 `a4369b9b1cf18a4111a0167e3b50e5d69054fe45`（插件版本 0.1.10），保留上游版权声明和许可证。

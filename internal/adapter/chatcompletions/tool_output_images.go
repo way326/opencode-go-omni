@@ -99,6 +99,15 @@ func planToolImageBridge(items []shared.RespItem) (*toolImageBridge, *errclass.E
 			}
 		case "additional_tools":
 			// Metadata is not a new conversation turn or a tool-batch boundary.
+		case "web_search_call":
+			if item.Status != "completed" {
+				return nil, shared.UnsupportedInputItemType(item.Type)
+			}
+			if shared.WebSearchHistoryText(item) != "" {
+				if e := finish(); e != nil {
+					return nil, e
+				}
+			}
 		default:
 			if e := finish(); e != nil {
 				return nil, e

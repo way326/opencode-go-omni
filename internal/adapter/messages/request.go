@@ -652,6 +652,13 @@ func fromResponses(upstreamModel string, body []byte, ts *pluginapi.ThinkingSupp
 					"type": "thinking", "thinking": sb.String(),
 				})
 			}
+		case "web_search_call":
+			if item.Status != "completed" {
+				return nil, shared.UnsupportedInputItemType(item.Type)
+			}
+			if text := shared.WebSearchHistoryText(item); text != "" {
+				b.add("assistant", "assistant", textBlock(text))
+			}
 		default:
 			return nil, shared.UnsupportedInputItemType(item.Type)
 		}

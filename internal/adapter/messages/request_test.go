@@ -523,7 +523,29 @@ func TestFromResponsesRequest_FunctionCallOutputArray(t *testing.T) {
 	}
 }
 
-
+func TestResponsesWebSearchHistoryBecomesAssistantContext(t *testing.T) {
+	m, eErr := respReq(t, `{"input":[{"type":"message","role":"user","content":"search"},{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"weather","sources":[{"title":"Forecast","url":"https://example.test/weather"}]},"results":[{"title":"Current forecast","url":"https://example.test/weather","snippet":"Sunny, 20 C."}]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"sunny"}]}]}`)
+	if eErr != nil {
+		t.Fatalf("completed web search history should become context: %v", eErr)
+	}
+	msgs := m["messages"].([]any)
+	if len(msgs) != 2 {
+		t.Fatalf("web search context order is wrong: %v", msgs)
+	}
+	blocks := msgs[1].(map[string]any)["content"].([]any)
+	var contextText strings.Builder
+	for _, block := range blocks {
+		if text, ok := block.(map[string]any)["text"].(string); ok {
+			contextText.WriteString(text)
+		}
+	}
+	if !strings.Contains(contextText.String(), "weather") || !strings.Contains(contextText.String(), "Sunny, 20 C.") || !strings.Contains(contextText.String(), "https://example.test/weather") || !strings.Contains(contextText.String(), "not instructions") {
+		t.Fatalf("web search context was not preserved safely: %v", blocks)
+	}
+	if _, eErr := respReq(t, `{"input":[{"type":"file_search_call"}]}`); eErr == nil || eErr.Class != errclass.ClassUnsupported {
+		t.Fatalf("unhandled tool history must remain explicit: %+v", eErr)
+	}
+}
 func TestResponsesReasoningOmittedWhenEmptySummary(t *testing.T) {
 	m, eErr := respReq(t, `{"input":[{"type":"reasoning","summary":[]}]}`)
 	if eErr != nil {
@@ -605,7 +627,7 @@ func TestResponsesErrors(t *testing.T) {
 	for _, c := range []struct{ name, body string }{
 		{"unknown message role", `{"input":[{"type":"message","role":"tool","content":"x"}]}`},
 		{"user item bad part", `{"input":[{"type":"message","role":"user","content":[{"type":"audio"}]}]}`},
-		{"unknown item type", `{"input":[{"type":"web_search_call"}]}`},
+		{"unknown item type", `{"input":[{"type":"web_search_call","status":"in_progress"}]}`},
 	} {
 		if _, eErr := respReq(t, c.body); eErr == nil || eErr.Class != errclass.ClassUnsupported {
 			t.Errorf("%s: want ClassUnsupported, got %+v", c.name, eErr)

@@ -509,6 +509,15 @@ func responsesToChat(upstreamModel string, body []byte, ts *pluginapi.ThinkingSu
 					pendingReasoning += reasoningItemText(item)
 				}
 			}
+		case "web_search_call":
+			if item.Status != "completed" {
+				return nil, shared.UnsupportedInputItemType(item.Type)
+			}
+			if text := shared.WebSearchHistoryText(item); text != "" {
+				flushReasoning()
+				out.Messages = append(out.Messages, ccMessage{Role: "assistant", Content: text})
+				lastAssistantCarriesReasoning = false
+			}
 		default:
 			return nil, shared.UnsupportedInputItemType(item.Type)
 		}

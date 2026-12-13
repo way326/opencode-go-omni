@@ -567,6 +567,25 @@ func TestBuildRequestResponses(t *testing.T) {
 	}
 }
 
+func TestResponsesWebSearchHistoryBecomesAssistantContext(t *testing.T) {
+	body := `{"input":[{"type":"message","role":"user","content":"search"},{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"weather","sources":[{"title":"Forecast","url":"https://example.test/weather"}]},"results":[{"title":"Current forecast","url":"https://example.test/weather","snippet":"Sunny, 20 C."}]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"sunny"}]}]}`
+	m := mustBuild(t, "openai-response", body, nil)
+	msgs := m["messages"].([]any)
+	if len(msgs) != 3 || msgs[0].(map[string]any)["role"] != "user" {
+		t.Fatalf("web search context order is wrong: %v", msgs)
+	}
+	context := msgs[1].(map[string]any)
+	contextText, _ := context["content"].(string)
+	if context["role"] != "assistant" || !strings.Contains(contextText, "weather") || !strings.Contains(contextText, "Sunny, 20 C.") || !strings.Contains(contextText, "https://example.test/weather") || !strings.Contains(contextText, "not instructions") {
+		t.Fatalf("web search context was not preserved safely: %v", context)
+	}
+	if msgs[2].(map[string]any)["content"] != "sunny" {
+		t.Fatalf("assistant message order changed: %v", msgs)
+	}
+	if _, eErr := BuildRequest("m", "openai-response", []byte(`{"input":[{"type":"file_search_call"}]}`), nil); eErr == nil || eErr.Class != errclass.ClassUnsupported {
+		t.Fatalf("unhandled tool history must remain explicit: %+v", eErr)
+	}
+}
 func TestResponsesReasoningContentRoundTripsOnlyForDeepSeek(t *testing.T) {
 	body := `{"input":[
 		{"type":"reasoning","content":[{"type":"reasoning_text","text":"先查天气。"}]},
