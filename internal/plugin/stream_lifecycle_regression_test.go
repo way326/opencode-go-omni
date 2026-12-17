@@ -119,7 +119,7 @@ func responsesTerminalUsage(t *testing.T, blob string) (int64, int64, int) {
 	terminal := 0
 	var input, output int64
 	for _, block := range strings.Split(blob, "\n\n") {
-		if !strings.Contains(block, "response.completed") {
+		if !strings.Contains(block, "response.completed") && !strings.Contains(block, "response.incomplete") {
 			continue
 		}
 		terminal++

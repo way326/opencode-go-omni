@@ -714,8 +714,9 @@ func (sc *StreamConverter) responsesEm() shared.ResponsesEventEmitter {
 	return shared.ResponsesEventEmitter{ID: sc.id, Model: sc.model, Tools: sc.respTools}
 }
 
-// responsesTerminal renders the held response.completed exactly once,
-// carrying the captured usage when any arrived before emission.
+// responsesTerminal renders the held Responses terminal exactly once,
+// carrying the captured usage when any arrived before emission. A length
+// finish emits response.incomplete with max_output_tokens details.
 func (sc *StreamConverter) responsesTerminal() [][]byte {
 	finish := sc.heldFinish
 	sc.heldFinish = ""

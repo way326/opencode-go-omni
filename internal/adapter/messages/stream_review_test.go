@@ -79,12 +79,19 @@ func TestReviewResponsesFinishPreservesMaxTokensToolUsageAtEOF(t *testing.T) {
 	}
 	events = append(events, finished...)
 	byName := namedEvents(t, events)
-	if got := len(byName["response.completed"]); got != 1 {
-		t.Fatalf("response.completed count = %d", got)
+	if got := len(byName["response.completed"]); got != 0 {
+		t.Fatalf("response.completed count = %d, want 0", got)
 	}
-	resp := byName["response.completed"][0]["response"].(map[string]any)
+	if got := len(byName["response.incomplete"]); got != 1 {
+		t.Fatalf("response.incomplete count = %d, want 1", got)
+	}
+	resp := byName["response.incomplete"][0]["response"].(map[string]any)
 	if resp["status"] != "incomplete" {
 		t.Fatalf("response status = %v", resp["status"])
+	}
+	details, ok := resp["incomplete_details"].(map[string]any)
+	if !ok || details["reason"] != "max_output_tokens" {
+		t.Fatalf("incomplete_details = %v", resp["incomplete_details"])
 	}
 	usage := resp["usage"].(map[string]any)
 	if usage["input_tokens"] != float64(8) || usage["output_tokens"] != float64(7) {

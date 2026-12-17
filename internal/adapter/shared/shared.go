@@ -347,6 +347,23 @@ func ResponseStatusFromClaudeStop(stop string) string {
 	return "completed"
 }
 
+// ResponsesIncompleteDetails is the Responses incomplete_details payload
+// shared by synthesized streaming and non-streaming results.
+type ResponsesIncompleteDetails struct {
+	Reason string `json:"reason"`
+}
+
+// IncompleteDetailsForStatus maps a synthesized Responses status to its
+// incomplete_details object. The adapters synthesize incomplete only for
+// max-output truncation, so the reason is always max_output_tokens; completed
+// responses carry no incomplete details.
+func IncompleteDetailsForStatus(status string) *ResponsesIncompleteDetails {
+	if status != "incomplete" {
+		return nil
+	}
+	return &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
+}
+
 // CCFinishFromResponseStatus maps a Responses result status back to the
 // Chat Completions finish_reason vocabulary (inverse of
 // ResponseStatusFromCCFinish) so synthesized non-Responses output cannot
@@ -822,17 +839,21 @@ func (e ResponsesEventEmitter) ItemDone(outputIndex int, item any) []byte {
 	})
 }
 
-// Completed renders the terminal response.completed event: status from the
-// route's status mapping, usage always attached (F-R6), and output items
-// rendered by the caller through OutputAssembler.
+// Completed renders the terminal Responses event: response.completed for a
+// completed status and response.incomplete with max_output_tokens details for
+// an incomplete status. Status comes from the route's mapping, usage is always
+// attached (F-R6), and output items come from OutputAssembler.
 func (e ResponsesEventEmitter) Completed(status string, usage ResponsesUsage, output []any) []byte {
-	return SSEEvent("response.completed", map[string]any{
-		"type": "response.completed",
-		"response": map[string]any{
-			"id": e.ID, "object": "response", "model": e.Model, "status": status,
-			"usage": usage, "output": output,
-		},
-	})
+	eventType := "response.completed"
+	response := map[string]any{
+		"id": e.ID, "object": "response", "model": e.Model, "status": status,
+		"usage": usage, "output": output,
+	}
+	if details := IncompleteDetailsForStatus(status); details != nil {
+		eventType = "response.incomplete"
+		response["incomplete_details"] = details
+	}
+	return SSEEvent(eventType, map[string]any{"type": eventType, "response": response})
 }
 
 // RedactedSnippet bearer-redacts and truncates a payload snippet for error
@@ -1054,12 +1075,13 @@ func ClaudeUsage(input, output int64, cacheRead, cacheWrite *int64) map[string]a
 // Completions and Messages routes byte-identical in structure
 // (including the model field).
 type ResponsesResult struct {
-	ID     string         `json:"id"`
-	Object string         `json:"object"`
-	Model  string         `json:"model"`
-	Status string         `json:"status"`
-	Output []any          `json:"output"`
-	Usage  ResponsesUsage `json:"usage"`
+	ID                string                      `json:"id"`
+	Object            string                      `json:"object"`
+	Model             string                      `json:"model"`
+	Status            string                      `json:"status"`
+	IncompleteDetails *ResponsesIncompleteDetails `json:"incomplete_details,omitempty"`
+	Output            []any                       `json:"output"`
+	Usage             ResponsesUsage              `json:"usage"`
 }
 
 // RespTool is one Responses function tool.

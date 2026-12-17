@@ -169,10 +169,9 @@ const (
 //     response.completed terminal (status=completed, no error), which is
 //     held back for the EOF commit;
 //   - a legal non-success terminal is forwarded byte-identical in its
-//     original framing: response.completed with response.status=incomplete
-//     (the Chat finish_reason:length truncation) as well as response.failed
-//     and response.incomplete. That terminal is the last chunk; any later
-//     chunk is an error;
+//     original framing: response.failed, canonical response.incomplete, and
+//     legacy response.completed with response.status=incomplete from older
+//     adapters. That terminal is the last chunk; any later chunk is an error;
 //   - any later chunk, duplicate terminal, missing or unrecognized status,
 //     non-null error on a completed terminal, malformed terminal claim, or
 //     non-canonical chunk returns (nil, error) and latches the failure;
@@ -247,8 +246,8 @@ func (b *responsesTerminalBuffer) accept(event []byte) ([]byte, error) {
 			b.payload = append([]byte(nil), chunk.data...)
 			return nil, nil
 		case "incomplete":
-			// Legal truncation (Chat finish_reason:length). Forward the
-			// original framed terminal unchanged and never claim success.
+			// Legacy truncation framing from older adapters. Forward the
+			// original terminal unchanged and never claim success.
 			b.state = responsesTerminalForwarded
 			b.reason = "non-success terminal was forwarded in its original framing"
 			return event, nil

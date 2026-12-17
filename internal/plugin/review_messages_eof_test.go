@@ -87,22 +87,39 @@ func TestReviewMessagesResponsesEOFCompletionPaths(t *testing.T) {
 			if len(down) != 1 || down[0]["error"] != nil {
 				t.Fatalf("valid stream close = %v", down)
 			}
-			var completed map[string]any
+			wantEvent := "response.completed"
+			if tc.wantStatus == "incomplete" {
+				wantEvent = "response.incomplete"
+			}
+			otherEvent := "response.completed"
+			if wantEvent == "response.completed" {
+				otherEvent = "response.incomplete"
+			}
+			if strings.Contains(blob, "event: "+otherEvent+"\n") {
+				t.Fatalf("unexpected %s terminal: %s", otherEvent, blob)
+			}
+			var terminal map[string]any
 			for _, block := range strings.Split(blob, "\n\n") {
-				if !strings.HasPrefix(block, "event: response.completed\n") {
+				if !strings.HasPrefix(block, "event: "+wantEvent+"\n") {
 					continue
 				}
 				data := strings.TrimPrefix(strings.SplitN(block, "\n", 2)[1], "data: ")
-				if err := json.Unmarshal([]byte(data), &completed); err != nil {
-					t.Fatalf("decode response.completed: %v", err)
+				if err := json.Unmarshal([]byte(data), &terminal); err != nil {
+					t.Fatalf("decode %s: %v", wantEvent, err)
 				}
 			}
-			if completed == nil {
-				t.Fatalf("response.completed missing: %s", blob)
+			if terminal == nil {
+				t.Fatalf("%s missing: %s", wantEvent, blob)
 			}
-			resp := completed["response"].(map[string]any)
+			resp := terminal["response"].(map[string]any)
 			if resp["status"] != tc.wantStatus {
 				t.Fatalf("status = %v, want %s", resp["status"], tc.wantStatus)
+			}
+			if tc.wantStatus == "incomplete" {
+				details, ok := resp["incomplete_details"].(map[string]any)
+				if !ok || details["reason"] != "max_output_tokens" {
+					t.Fatalf("incomplete_details = %v", resp["incomplete_details"])
+				}
 			}
 			usage := resp["usage"].(map[string]any)
 			if usage["input_tokens"] != tc.wantInputTokens || usage["output_tokens"] != tc.wantOutputToken {
