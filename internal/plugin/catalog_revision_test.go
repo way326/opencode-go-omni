@@ -63,6 +63,17 @@ func TestHandleModelsUsesPublishedModelProjection(t *testing.T) {
 	}
 }
 
+func TestPublishedModelInfosKeepsIDAndDisplayNameSeparate(t *testing.T) {
+	models := publishedModelInfos([]catalog.ModelRecord{{
+		PublicID:    "opencode-go/hy4-flash",
+		UpstreamID:  "hy4-flash",
+		DisplayName: "Hy4.1 flash",
+	}})
+	if len(models) != 1 || models[0].ID != "opencode-go/hy4-flash" || models[0].DisplayName != "Hy4.1 flash" {
+		t.Fatalf("published model identity = %+v", models)
+	}
+}
+
 func TestCatalogRevisionCanonicalizesOrderAndSets(t *testing.T) {
 	first := revisionModel()
 	second := revisionModel()
