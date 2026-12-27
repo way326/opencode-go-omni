@@ -1,13 +1,25 @@
 # Release Notes
 
-## Unreleased
+## 0.2.6 - 2026-12-27
+
+### 中文更新日志
+
+- 修复 Chat Completions 和 Messages 转换为 Responses 时，模型因达到最大输出长度而截断，适配器仍将流式结果标记为成功完成的问题。现在会返回 `response.incomplete`，并提供 `incomplete_details.reason=max_output_tokens`，非流式结果也会包含相同原因。
+- 在 CPA 模型注册和插件目录诊断中分离稳定的模型路由 ID 与上游显示名称，避免显示名称变化影响路由。
+- 将内嵌的 CLIProxyAPI SDK 升级至 v8.1.31。
 
 ### Bug fixes
 
 - Emit `response.incomplete` with `incomplete_details.reason=max_output_tokens` when a synthesized Responses stream is truncated by `finish_reason=length` or `stop_reason=max_tokens`, instead of wrapping the incomplete status in `response.completed`. Codex now surfaces truncation errors instead of returning to the prompt silently.
 - Include the same `incomplete_details` object on non-streaming synthesized Responses results whose status is incomplete.
 
+### Model catalog
+
 - Keep stable model routing IDs separate from upstream display names in CPA model registration and plugin catalog diagnostics.
+
+### Dependencies
+
+- Upgrade the embedded CLIProxyAPI SDK to v8.1.31.
 
 ## 0.2.5 - 2026-12-12
 
