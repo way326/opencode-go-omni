@@ -66,7 +66,7 @@ jobs:
             ext: dylib
           - goos: darwin
             goarch: arm64
-            runner: macos-15
+            runner: macos-15-intel
             ext: dylib
           - goos: windows
             goarch: amd64
@@ -103,6 +103,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
+          if [[ "${{ matrix.goos }}" == "darwin" && "${{ matrix.goarch }}" == "arm64" ]]; then
+            export CC="clang -arch arm64"
+          fi
           CGO_ENABLED=1 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} \
             go build -trimpath -buildmode=c-shared -ldflags "-s -w" \
               -o "dist/${LIB_NAME}" .
