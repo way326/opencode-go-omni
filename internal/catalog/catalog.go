@@ -151,6 +151,7 @@ func (r ModelRecord) StreamEndpointPath() string {
 // retained for diagnostics (FR-004, open questions §10).
 type UnsupportedModel struct {
 	UpstreamID string `json:"upstream_id,omitempty"`
+	Name       string `json:"name,omitempty"`
 	Reason     string `json:"reason"`
 }
 
@@ -523,6 +524,7 @@ func (m *Manager) buildSnapshot(entries []rawModel, extraWarns ...string) catalo
 			continue
 		}
 		seen[e.ID] = true
+		display := rawModelDisplayName(e)
 		d := m.resolve(e)
 		if d.warn != "" {
 			warns = append(warns, d.warn)
@@ -532,7 +534,7 @@ func (m *Manager) buildSnapshot(entries []rawModel, extraWarns ...string) catalo
 			if reason == "" {
 				reason = "no route determined"
 			}
-			unsup = append(unsup, UnsupportedModel{UpstreamID: e.ID, Reason: reason})
+			unsup = append(unsup, UnsupportedModel{UpstreamID: e.ID, Name: display, Reason: reason})
 			continue
 		}
 		route, endpoint := d.route, d.endpoint
@@ -542,6 +544,7 @@ func (m *Manager) buildSnapshot(entries []rawModel, extraWarns ...string) catalo
 			// successful refresh.
 			unsup = append(unsup, UnsupportedModel{
 				UpstreamID: e.ID,
+				Name:       display,
 				Reason:     fmt.Sprintf("protocol %s disabled by config", route),
 			})
 			continue
@@ -555,6 +558,7 @@ func (m *Manager) buildSnapshot(entries []rawModel, extraWarns ...string) catalo
 			// (spec 05 §2 trust boundary).
 			unsup = append(unsup, UnsupportedModel{
 				UpstreamID: e.ID,
+				Name:       display,
 				Reason:     "resolved endpoint escapes the configured upstream host",
 			})
 			continue
@@ -566,7 +570,7 @@ func (m *Manager) buildSnapshot(entries []rawModel, extraWarns ...string) catalo
 			// The native Gemini path carries the model ID, so an entry whose
 			// ID (or an override template) is not a plain model segment could
 			// add a path segment or a query string to the upstream URL.
-			unsup = append(unsup, UnsupportedModel{UpstreamID: e.ID, Reason: geminiPathReason})
+			unsup = append(unsup, UnsupportedModel{UpstreamID: e.ID, Name: display, Reason: geminiPathReason})
 			continue
 		}
 		inputModes := firstNonEmpty(e.InputModes, e.InputModalities)
@@ -584,13 +588,6 @@ func (m *Manager) buildSnapshot(entries []rawModel, extraWarns ...string) catalo
 			if e.Limit.Output > 0 {
 				outputLimit = e.Limit.Output
 			}
-		}
-		display := e.Name
-		if display == "" {
-			display = e.DisplayName
-		}
-		if display == "" {
-			display = e.ID
 		}
 		rec := ModelRecord{
 			PublicID:     config.PublicID(m.cfg, e.ID),
@@ -616,13 +613,13 @@ func (m *Manager) buildSnapshot(entries []rawModel, extraWarns ...string) catalo
 		if other, ok := index[rec.PublicID]; ok {
 			reason := fmt.Sprintf("public id %q collides with upstream id %q", rec.PublicID, other.UpstreamID)
 			warns = append(warns, reason)
-			unsup = append(unsup, UnsupportedModel{UpstreamID: e.ID, Reason: reason})
+			unsup = append(unsup, UnsupportedModel{UpstreamID: e.ID, Name: display, Reason: reason})
 			continue
 		}
 		if other, ok := index[rec.UpstreamID]; ok {
 			reason := fmt.Sprintf("public id %q collides with upstream id %q", other.PublicID, rec.UpstreamID)
 			warns = append(warns, reason)
-			unsup = append(unsup, UnsupportedModel{UpstreamID: e.ID, Reason: reason})
+			unsup = append(unsup, UnsupportedModel{UpstreamID: e.ID, Name: display, Reason: reason})
 			continue
 		}
 		models = append(models, rec)
@@ -804,6 +801,17 @@ func firstNonEmpty(a, b []string) []string {
 		return a
 	}
 	return b
+}
+
+func rawModelDisplayName(e rawModel) string {
+	display := e.Name
+	if display == "" {
+		display = e.DisplayName
+	}
+	if display == "" {
+		display = e.ID
+	}
+	return display
 }
 
 // normalizeThinking converts the decoded raw thinking object into its

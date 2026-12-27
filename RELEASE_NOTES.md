@@ -7,6 +7,8 @@
 - Emit `response.incomplete` with `incomplete_details.reason=max_output_tokens` when a synthesized Responses stream is truncated by `finish_reason=length` or `stop_reason=max_tokens`, instead of wrapping the incomplete status in `response.completed`. Codex now surfaces truncation errors instead of returning to the prompt silently.
 - Include the same `incomplete_details` object on non-streaming synthesized Responses results whose status is incomplete.
 
+- Keep stable model routing IDs separate from upstream display names in CPA model registration and plugin catalog diagnostics.
+
 ## 0.2.5 - 2026-12-12
 
 - Accept Responses tool-search history when translating requests for downstream models, preserving discovered tool definitions and subsequent calls.

@@ -3,14 +3,14 @@ module github.com/way326/opencode-go-omni
 go 1.26.12
 
 require (
-	github.com/router-for-me/CLIProxyAPI/v8 v8.1.19
+	github.com/router-for-me/CLIProxyAPI/v8 v8.1.31
 	github.com/tidwall/gjson v1.21.3
 	github.com/tidwall/sjson v1.2.12
 	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
-	github.com/MoeForge/moego v0.1.0-alpha.5 // indirect
+	github.com/MoeForge/moego v0.1.0-alpha.6 // indirect
 	github.com/bytedance/sonic v1.11.6 // indirect
 	github.com/bytedance/sonic/loader v0.1.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect

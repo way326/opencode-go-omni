@@ -101,6 +101,9 @@ func TestCombinedManagementPageContainsSettingsViewAndSecurityHeaders(t *testing
 	if !strings.Contains(resources.QuotaPage, "cards[index]?.label === remark") || !strings.Contains(resources.QuotaPage, "cards[index]?.label !== previousRemarks[index]") || !strings.Contains(resources.QuotaPage, "quotaRefreshSequence") {
 		t.Fatal("quota page does not refresh credential names after plugin configuration reload")
 	}
+	if !strings.Contains(resources.QuotaPage, "modelLabel(model.name, model.client_id)") || !strings.Contains(resources.QuotaPage, "modelLabel(model.name, model.upstream_id)") {
+		t.Fatal("catalog diagnostics do not render model display names with IDs")
+	}
 }
 
 func TestCatalogDiagnosticsManagementEndpointIsReadOnlyAndRedacted(t *testing.T) {
@@ -108,7 +111,7 @@ func TestCatalogDiagnosticsManagementEndpointIsReadOnlyAndRedacted(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := &authRecorder{body: []byte(`{"data":[{"id":"glm-fixture"},{"id":"embedding-fixture","recommended_api":"embeddings"}]}`)}
+	rec := &authRecorder{body: []byte(`{"data":[{"id":"glm-fixture","name":"GLM Fixture"},{"id":"embedding-fixture","name":"Embedding Fixture","recommended_api":"embeddings"}]}`)}
 	bridge := NewHostBridge(rec.call)
 	m := NewManager(bridge)
 	m.mgr = catalog.New(cfg, bridge)
@@ -129,13 +132,15 @@ func TestCatalogDiagnosticsManagementEndpointIsReadOnlyAndRedacted(t *testing.T)
 		var got struct {
 			HasSnapshot   bool                `json:"has_snapshot"`
 			RoutableCount int                 `json:"routable_count"`
+			Models        []map[string]string `json:"models"`
 			Excluded      []map[string]string `json:"excluded"`
 		}
 		if err := json.Unmarshal(resp.Body, &got); err != nil {
 			t.Fatalf("decode diagnostics response: %v", err)
 		}
-		if !got.HasSnapshot || got.RoutableCount != 1 || len(got.Excluded) != 1 ||
-			got.Excluded[0]["upstream_id"] != "embedding-fixture" || got.Excluded[0]["reason"] == "" {
+		if !got.HasSnapshot || got.RoutableCount != 1 || len(got.Models) != 1 || got.Models[0]["name"] != "GLM Fixture" ||
+			len(got.Excluded) != 1 || got.Excluded[0]["upstream_id"] != "embedding-fixture" ||
+			got.Excluded[0]["name"] != "Embedding Fixture" || got.Excluded[0]["reason"] == "" {
 			t.Fatalf("%s diagnostics response has wrong snapshot or exclusions: %s", version, resp.Body)
 		}
 		for _, forbidden := range []string{"management-test-fixture", "api_key", "Authorization", "Bearer "} {

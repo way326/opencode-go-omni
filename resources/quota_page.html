@@ -382,10 +382,15 @@ __SETTINGS_STYLES__
       details.append(summary, list);
       diagnosticsContent.appendChild(details);
     };
+    const modelLabel = (name, id) => {
+      const display = typeof name === "string" ? name.trim() : "";
+      const identifier = typeof id === "string" ? id : "";
+      return display && display !== identifier ? display + " — " + identifier : identifier;
+    };
     addList(translate("modelRoutes"), Array.isArray(data.models) ? data.models : [], model =>
-      model.client_id + " (" + model.upstream_id + ") — " + model.protocol + " · " + model.route_source);
+      modelLabel(model.name, model.client_id) + " (" + model.upstream_id + ") — " + model.protocol + " · " + model.route_source);
     addList(translate("excludedModels"), Array.isArray(data.excluded) ? data.excluded : [], model =>
-      (model.upstream_id || translate("missingModelID")) + " — " + model.reason);
+      (modelLabel(model.name, model.upstream_id) || translate("missingModelID")) + " — " + model.reason);
     addList(translate("routeWarnings"), Array.isArray(data.warnings) ? data.warnings : [], warning => String(warning));
   }
   function formatTimestamp(value) {
