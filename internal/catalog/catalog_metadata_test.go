@@ -101,17 +101,17 @@ func TestUpstreamMetadataRoutesNewFamilies(t *testing.T) {
 }
 
 func TestDiagnosticsReportRefreshStateAndRoutingWithoutSecrets(t *testing.T) {
-	fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[{"id":"future-chat","recommended_api":"chat-completions"},{"id":"embed-only","recommended_api":"embeddings"}]}`)}}
+	fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[{"id":"future-chat","name":"Future Chat","recommended_api":"chat-completions"},{"id":"embed-only","name":"Embedding Only","recommended_api":"embeddings"}]}`)}}
 	m := newManager(testCfg(), fc)
 	mustRefresh(t, m)
 	d := m.Diagnostics()
 	if d.LastSuccess == nil || d.LastFailure != nil || d.Stale || d.LastFailureCategory != "" {
 		t.Fatalf("successful diagnostics = %+v", d)
 	}
-	if d.RoutableCount != 1 || len(d.Models) != 1 || d.Models[0].RouteSource != "upstream_metadata" {
+	if d.RoutableCount != 1 || len(d.Models) != 1 || d.Models[0].RouteSource != "upstream_metadata" || d.Models[0].Name != "Future Chat" {
 		t.Fatalf("routable diagnostics = %+v", d)
 	}
-	if len(d.Excluded) != 1 || d.Excluded[0].UpstreamID != "embed-only" {
+	if len(d.Excluded) != 1 || d.Excluded[0].UpstreamID != "embed-only" || d.Excluded[0].Name != "Embedding Only" {
 		t.Fatalf("excluded diagnostics = %+v", d.Excluded)
 	}
 	fc.set(pluginapi.HTTPResponse{StatusCode: http.StatusUnauthorized}, nil)
