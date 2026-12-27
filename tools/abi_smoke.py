@@ -11,7 +11,7 @@ import json
 import sys
 import threading
 
-RPC_SCHEMA_VERSION = 12
+RPC_SCHEMA_VERSION = 16
 
 
 def b64(value):
