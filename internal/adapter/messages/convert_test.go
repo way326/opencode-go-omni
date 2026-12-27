@@ -163,6 +163,14 @@ func TestConvertMessagesToResponsesMaxTokensIncomplete(t *testing.T) {
 	if !strings.Contains(string(out), `"status":"incomplete"`) {
 		t.Fatalf("max_tokens not mapped to incomplete: %s", out)
 	}
+	var doc map[string]any
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	details, ok := doc["incomplete_details"].(map[string]any)
+	if !ok || details["reason"] != "max_output_tokens" {
+		t.Fatalf("incomplete_details wrong: %v", doc["incomplete_details"])
+	}
 }
 
 func TestConvertMessagesToResponsesMaxTokensWithToolsIncomplete(t *testing.T) {
@@ -177,6 +185,14 @@ func TestConvertMessagesToResponsesMaxTokensWithToolsIncomplete(t *testing.T) {
 	if !strings.Contains(string(out), `"status":"incomplete"`) ||
 		!strings.Contains(string(out), `"type":"function_call"`) {
 		t.Fatalf("max_tokens with tools not incomplete+function_call: %s", out)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	details, ok := doc["incomplete_details"].(map[string]any)
+	if !ok || details["reason"] != "max_output_tokens" {
+		t.Fatalf("incomplete_details wrong: %v", doc["incomplete_details"])
 	}
 }
 

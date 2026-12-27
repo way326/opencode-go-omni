@@ -631,21 +631,31 @@ func TestStreamConverterResponsesVariants(t *testing.T) {
 			t.Fatalf("terminal event lost trailing include_usage usage: %v", resp)
 		}
 	})
-	t.Run("length without usage maps to incomplete", func(t *testing.T) {
+	t.Run("length without usage maps to response.incomplete", func(t *testing.T) {
 		sc := NewStreamConverter("openai-response")
 		evs := feedAll(t, sc,
 			`data: {"id":"r","choices":[{"delta":{"role":"assistant"}}]}`,
 			`data: {"choices":[{"delta":{},"finish_reason":"length"}]}`,
 			`data: [DONE]`)
-		var completed sseEvt
+		var terminal sseEvt
 		for _, e := range evs {
+			if e.Name == "response.incomplete" {
+				terminal = e
+			}
 			if e.Name == "response.completed" {
-				completed = e
+				t.Fatalf("length truncation must not emit response.completed: %v", e)
 			}
 		}
-		resp := completed.Data["response"].(map[string]any)
+		if terminal.Data == nil {
+			t.Fatalf("missing response.incomplete event: %v", evs)
+		}
+		resp := terminal.Data["response"].(map[string]any)
 		if resp["status"] != "incomplete" {
 			t.Fatalf("status wrong: %v", resp)
+		}
+		details, ok := resp["incomplete_details"].(map[string]any)
+		if !ok || details["reason"] != "max_output_tokens" {
+			t.Fatalf("incomplete_details wrong: %v", resp["incomplete_details"])
 		}
 		// Usage is always attached (F-R6); zero-valued when upstream sent none.
 		u := resp["usage"].(map[string]any)
@@ -720,17 +730,27 @@ func TestStreamConverterTerminalReasonToolsOutrankLength(t *testing.T) {
 			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"f","arguments":"{}"}}]}}]}`,
 			`data: {"choices":[{"delta":{},"finish_reason":"length"}]}`,
 			`data: [DONE]`)
-		var completed sseEvt
+		var terminal sseEvt
 		for _, e := range evs {
+			if e.Name == "response.incomplete" {
+				terminal = e
+			}
 			if e.Name == "response.completed" {
-				completed = e
+				t.Fatalf("length truncation must not emit response.completed: %v", e)
 			}
 		}
-		resp := completed.Data["response"].(map[string]any)
+		if terminal.Data == nil {
+			t.Fatalf("missing response.incomplete event: %v", evs)
+		}
+		resp := terminal.Data["response"].(map[string]any)
 		// F-R2: status derives from finish alone (length→incomplete); tool
 		// calls are represented by output items, not status vocabulary.
 		if resp["status"] != "incomplete" || len(resp["output"].([]any)) != 1 {
 			t.Fatalf("length must map to incomplete with tool item in output: %v", resp)
+		}
+		details, ok := resp["incomplete_details"].(map[string]any)
+		if !ok || details["reason"] != "max_output_tokens" {
+			t.Fatalf("incomplete_details wrong: %v", resp["incomplete_details"])
 		}
 		item := resp["output"].([]any)[0].(map[string]any)
 		if item["call_id"] != "c1" {

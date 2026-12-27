@@ -457,9 +457,21 @@ func TestStreamResponsesMaxTokensToolsIncomplete(t *testing.T) {
 	if eErr != nil || !done {
 		t.Fatalf("done=%v err=%v", done, eErr)
 	}
-	completed := namedEvents(t, events)["response.completed"][0]["response"].(map[string]any)
+	byName := namedEvents(t, events)
+	if len(byName["response.completed"]) != 0 {
+		t.Fatalf("max_tokens must not emit response.completed: %v", byName["response.completed"])
+	}
+	incompleteEvents := byName["response.incomplete"]
+	if len(incompleteEvents) != 1 {
+		t.Fatalf("response.incomplete count = %d, want 1", len(incompleteEvents))
+	}
+	completed := incompleteEvents[0]["response"].(map[string]any)
 	if got := completed["status"]; got != "incomplete" {
 		t.Errorf("status = %v, want incomplete", got)
+	}
+	details, ok := completed["incomplete_details"].(map[string]any)
+	if !ok || details["reason"] != "max_output_tokens" {
+		t.Fatalf("incomplete_details = %v", completed["incomplete_details"])
 	}
 	output, ok := completed["output"].([]any)
 	if !ok || len(output) != 1 || output[0].(map[string]any)["call_id"] != "c" ||
@@ -468,11 +480,11 @@ func TestStreamResponsesMaxTokensToolsIncomplete(t *testing.T) {
 	}
 }
 
-// Terminal response.completed carries "object" and a stop_reason-derived
-// "status" (max_tokens→incomplete, else completed), matching the Chat
-// Completions route's synthesizer shape (FR-006).
+// The terminal Responses event carries "object" and a stop_reason-derived
+// "status" (max_tokens→response.incomplete, else response.completed), matching
+// the Chat Completions route's synthesizer shape (FR-006).
 func TestStreamResponsesTerminalStatusShape(t *testing.T) {
-	t.Run("max_tokens maps to incomplete", func(t *testing.T) {
+	t.Run("max_tokens maps to response.incomplete", func(t *testing.T) {
 		sc := NewStreamConverter("openai-response")
 		events, done, eErr := feed(t, sc,
 			"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":1}}}\n\n",
@@ -482,9 +494,21 @@ func TestStreamResponsesTerminalStatusShape(t *testing.T) {
 		if eErr != nil || !done {
 			t.Fatalf("done=%v err=%v", done, eErr)
 		}
-		resp := namedEvents(t, events)["response.completed"][0]["response"].(map[string]any)
+		byName := namedEvents(t, events)
+		if len(byName["response.completed"]) != 0 {
+			t.Fatalf("response.completed present for max_tokens: %v", byName["response.completed"])
+		}
+		incompleteEvents := byName["response.incomplete"]
+		if len(incompleteEvents) != 1 {
+			t.Fatalf("response.incomplete count = %d, want 1", len(incompleteEvents))
+		}
+		resp := incompleteEvents[0]["response"].(map[string]any)
 		if resp["object"] != "response" || resp["status"] != "incomplete" {
 			t.Fatalf("terminal shape = %v", resp)
+		}
+		details, ok := resp["incomplete_details"].(map[string]any)
+		if !ok || details["reason"] != "max_output_tokens" {
+			t.Fatalf("incomplete_details = %v", resp["incomplete_details"])
 		}
 	})
 	t.Run("end_turn maps to completed", func(t *testing.T) {

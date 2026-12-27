@@ -356,12 +356,19 @@ func TestConvertNonStreamResponsesVariants(t *testing.T) {
 		if m["status"] != "incomplete" {
 			t.Fatalf("status wrong: %v", m)
 		}
+		details, ok := m["incomplete_details"].(map[string]any)
+		if !ok || details["reason"] != "max_output_tokens" {
+			t.Fatalf("incomplete_details wrong: %v", m["incomplete_details"])
+		}
 	})
 	t.Run("empty result yields empty output array", func(t *testing.T) {
 		m := mustConvert(t, "openai-response",
 			`{"choices":[{"finish_reason":"stop","message":{"role":"assistant"}}]}`)
 		if output := m["output"].([]any); len(output) != 0 {
 			t.Fatalf("expected empty output: %v", output)
+		}
+		if _, exists := m["incomplete_details"]; exists {
+			t.Fatalf("completed response must omit incomplete_details: %v", m)
 		}
 	})
 	t.Run("image content rejected explicitly", func(t *testing.T) {
@@ -403,6 +410,10 @@ func TestConvertNonStreamResponsesLengthWithToolsIncomplete(t *testing.T) {
 		`{"id":"r1","model":"m","choices":[{"finish_reason":"length","message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]}}]}`)
 	if m["status"] != "incomplete" {
 		t.Fatalf("status = %v, want incomplete", m["status"])
+	}
+	details, ok := m["incomplete_details"].(map[string]any)
+	if !ok || details["reason"] != "max_output_tokens" {
+		t.Fatalf("incomplete_details = %v", m["incomplete_details"])
 	}
 }
 

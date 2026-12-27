@@ -949,7 +949,8 @@ func ssePayload(t *testing.T, frame []byte) map[string]any {
 
 // FR-006: the shared Responses emitter renders the canonical wire shapes —
 // created_at falls back to render-time now, deltas carry item identity,
-// and Completed always carries model and summed usage beside the output.
+// and Completed selects response.completed or response.incomplete from status
+// while carrying model, summed usage, and output.
 func TestResponsesEventEmitter(t *testing.T) {
 	e := ResponsesEventEmitter{ID: "r1", Model: "m1"}
 
@@ -988,9 +989,26 @@ func TestResponsesEventEmitter(t *testing.T) {
 		len(resp["output"].([]any)) != 0 {
 		t.Fatalf("completed response = %v", resp)
 	}
+	if _, exists := resp["incomplete_details"]; exists {
+		t.Fatalf("completed response must omit incomplete_details: %v", resp)
+	}
 	u := resp["usage"].(map[string]any)
 	if u["input_tokens"] != float64(2) || u["output_tokens"] != float64(3) || u["total_tokens"] != float64(5) {
 		t.Fatalf("completed usage = %v", u)
+	}
+
+	incomplete := ssePayload(t, e.Completed("incomplete", NewResponsesUsageFrom(4, 5, UsageDetails{}), []any{}))
+	if incomplete["type"] != "response.incomplete" {
+		t.Fatalf("incomplete type = %v", incomplete["type"])
+	}
+	resp = incomplete["response"].(map[string]any)
+	if resp["id"] != "r1" || resp["model"] != "m1" || resp["status"] != "incomplete" ||
+		len(resp["output"].([]any)) != 0 {
+		t.Fatalf("incomplete response = %v", resp)
+	}
+	details, ok := resp["incomplete_details"].(map[string]any)
+	if !ok || details["reason"] != "max_output_tokens" {
+		t.Fatalf("incomplete_details = %v", resp["incomplete_details"])
 	}
 }
 

@@ -344,11 +344,11 @@ func (sc *StreamConverter) dispatchResponses(etype string, ev *sseEvent, events 
 }
 
 // responsesCompleted builds the terminal event sequence: item lifecycle
-// completion events for every rendered output item followed by
-// response.completed — shape parity with the non-stream
-// claudeToResponses converter for the terminal payload, with status from
-// the Responses vocabulary {completed, incomplete} via the observed
-// stop_reason (max_tokens truncation → incomplete); tool calls are
+// completion events for every rendered output item followed by the terminal
+// Responses event (response.completed or response.incomplete) — shape parity
+// with the non-stream claudeToResponses converter for the terminal payload,
+// with status from the Responses vocabulary {completed, incomplete} via the
+// observed stop_reason (max_tokens truncation → incomplete); tool calls are
 // represented by their function_call output items and never override the
 // status (FR-006). Shared by message_stop and Finish so a valid EOF after
 // message_delta can preserve the normal-path shape.

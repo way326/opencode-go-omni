@@ -191,8 +191,11 @@ func TestExecutorEOFLengthKeepsIncompleteTerminal(t *testing.T) {
 	}
 	emits := f.callsOf(pluginabi.MethodHostStreamEmit)
 	last := string(wireBody(t, decodePayload(t, emits[len(emits)-1]), "payload"))
-	if !strings.HasPrefix(last, "event: response.completed\n") || !strings.HasSuffix(last, "\n\n") ||
-		!strings.Contains(last, `"status":"incomplete"`) || strings.Contains(last, `"status":"completed"`) {
+	if !strings.HasPrefix(last, "event: response.incomplete\n") || !strings.HasSuffix(last, "\n\n") ||
+		!strings.Contains(last, `"type":"response.incomplete"`) ||
+		!strings.Contains(last, `"status":"incomplete"`) ||
+		!strings.Contains(last, `"incomplete_details":{"reason":"max_output_tokens"}`) ||
+		strings.Contains(last, `"status":"completed"`) {
 		t.Fatalf("incomplete terminal was changed or deferred: %.400q", last)
 	}
 	in, out, count := responsesTerminalUsage(t, emittedStreamBlob(t, f))

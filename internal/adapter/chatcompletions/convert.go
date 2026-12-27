@@ -168,11 +168,12 @@ func chatToResponses(body []byte, tools ...*shared.ResponseTools) ([]byte, *errc
 	// sibling; tool calls are represented by output items, not status.
 	status := shared.ResponseStatusFromCCFinish(choice.FinishReason)
 	out := shared.ResponsesResult{
-		ID:     resp.ID,
-		Object: "response",
-		Model:  resp.Model,
-		Status: status,
-		Output: []any{},
+		ID:                resp.ID,
+		Object:            "response",
+		Model:             resp.Model,
+		Status:            status,
+		IncompleteDetails: shared.IncompleteDetailsForStatus(status),
+		Output:            []any{},
 	}
 	blocks, eErr := ccContentToBlocks(choice.Message.Content)
 	if eErr != nil {
