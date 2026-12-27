@@ -1,5 +1,9 @@
 # Release Notes
 
+## Unreleased
+
+- Keep stable model routing IDs separate from upstream display names in CPA model registration and plugin catalog diagnostics.
+
 ## 0.2.5 - 2026-12-12
 
 - Accept Responses tool-search history when translating requests for downstream models, preserving discovered tool definitions and subsequent calls.
