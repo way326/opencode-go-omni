@@ -3,8 +3,6 @@
 package plugin
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,40 +10,40 @@ import (
 	"time"
 )
 
-func debugBodyMeta(body []byte) string {
-	if len(body) == 0 {
-		return "len=0 json=false first=- last=-"
-	}
-	var value any
-	if err := json.Unmarshal(body, &value); err != nil {
-		var syntaxErr *json.SyntaxError
-		if errors.As(err, &syntaxErr) {
-			offset := int(syntaxErr.Offset)
-			if offset > 0 && offset <= len(body) {
-				return fmt.Sprintf("len=%d json=false error_offset=%d error_byte=%q first=%q last=%q", len(body), offset, body[offset-1], body[0], body[len(body)-1])
-			}
-			return fmt.Sprintf("len=%d json=false error_offset=%d first=%q last=%q", len(body), offset, body[0], body[len(body)-1])
-		}
-		return fmt.Sprintf("len=%d json=false error=%T first=%q last=%q", len(body), err, body[0], body[len(body)-1])
-	}
-	return fmt.Sprintf("len=%d json=true first=%q last=%q", len(body), body[0], body[len(body)-1])
-}
+const debugLogLimit int64 = 5 << 20
 
 var debugMu sync.Mutex
 
-// debugTrace is temporary diagnosis instrumentation. It records only control
-// flow and non-secret metadata; credentials, headers, prompts, and bodies are
-// deliberately excluded.
+// debugTrace accepts static messages and allowlisted diagnostic values only.
 func debugTrace(format string, args ...any) {
+	record := time.Now().Format(time.RFC3339Nano) + " " + fmt.Sprintf(format, args...) + "\n"
+	writeDebugRecord(filepath.Join(filepath.Dir(os.Args[0]), "opencode-go-debug.log"), debugLogLimit, record)
+}
+
+func writeDebugRecord(path string, limit int64, record string) {
 	debugMu.Lock()
 	defer debugMu.Unlock()
-
-	path := filepath.Join(filepath.Dir(os.Args[0]), "opencode-go-debug.log")
+	size := int64(len(record))
+	if size > limit {
+		return
+	}
+	if info, err := os.Stat(path); err == nil {
+		if info.Size() > limit-size {
+			backup := path + ".1"
+			if err := os.Remove(backup); err != nil && !os.IsNotExist(err) {
+				return
+			}
+			if err := os.Rename(path, backup); err != nil {
+				return
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return
+	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
 		return
 	}
 	defer f.Close()
-	values := append([]any{time.Now().Format(time.RFC3339Nano)}, args...)
-	_, _ = fmt.Fprintf(f, "%s "+format+"\n", values...)
+	_, _ = f.WriteString(record)
 }

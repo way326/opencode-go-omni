@@ -35,6 +35,8 @@ type StreamConverter struct {
 	outCount          int // responses: next compacted output position; thinking blocks consume none (FR-005 omission)
 	messageStarted    bool
 	responsesTerminal bool
+	chatTerminal      bool
+	chatStopped       bool
 	emitted           bool // any client event emitted (Flush eligibility)
 	finishCalled      bool
 	finishErr         *errclass.Error
@@ -190,6 +192,7 @@ func (sc *StreamConverter) dispatchClaude(etype, data string, raw []byte, events
 func (sc *StreamConverter) dispatchOpenAI(etype string, ev *sseEvent, events *[][]byte) (bool, *errclass.Error) {
 	switch etype {
 	case "message_start":
+		sc.messageStarted = true
 		sc.msgID = ev.Message.ID
 		sc.model = ev.Message.Model
 		sc.promptTokens = int64(ev.Message.Usage.InputTokens)
@@ -237,18 +240,30 @@ func (sc *StreamConverter) dispatchOpenAI(etype string, ev *sseEvent, events *[]
 		}
 		sc.completionTokens = int64(ev.Usage.OutputTokens)
 		sc.captureCache(ev.Usage)
-		// Observed tool calls outrank the status-derived reason: a
-		// terminal max_tokens cannot downgrade tool_calls to length.
-		sc.emitChunk(events, map[string]any{},
-			shared.TerminalReason(sc.toolsSeen, "tool_calls",
-				shared.ClaudeStopToFinish(ev.Delta.StopReason)), true)
+		if strings.TrimSpace(ev.Delta.StopReason) != "" {
+			sc.emitChatTerminal(events, ev.Delta.StopReason)
+		}
 	case "message_stop":
+		if !sc.messageStarted {
+			return false, errclass.Translation("message_stop without message_start")
+		}
+		sc.emitChatTerminal(events, "end_turn")
+		sc.chatStopped = true
 		return true, nil
 	case "error":
 		return false, sseError(ev.Error)
 	default: // ping and unknown event types are ignored (forward compat)
 	}
 	return false, nil
+}
+
+func (sc *StreamConverter) emitChatTerminal(events *[][]byte, stopReason string) {
+	if sc.chatTerminal {
+		return
+	}
+	sc.chatTerminal = true
+	sc.emitChunk(events, map[string]any{}, shared.TerminalReason(sc.toolsSeen, "tool_calls",
+		shared.ClaudeStopToFinish(stopReason)), true)
 }
 
 // dispatchResponses synthesizes Responses SSE events (FR-006).
@@ -400,16 +415,14 @@ func (sc *StreamConverter) responsesEm() shared.ResponsesEventEmitter {
 	return shared.ResponsesEventEmitter{ID: sc.msgID, Model: sc.model, Tools: sc.respTools}
 }
 
-// Finish validates the upstream EOF and, for converted Responses streams,
-// synthesizes a terminal only when a message_delta supplied a stop_reason or
-// message_stop already supplied explicit completion evidence. Native Messages
-// and Chat Completions targets keep their existing terminal ownership.
+// Finish validates converted streams against explicit completion evidence.
+// Native Messages retains the passthrough contract.
 func (sc *StreamConverter) Finish() ([][]byte, *errclass.Error) {
 	if sc.finishCalled {
 		return nil, sc.finishErr
 	}
 	sc.finishCalled = true
-	if sc.sourceFormat != "openai-response" || sc.responsesTerminal {
+	if (sc.sourceFormat != "openai-response" && sc.sourceFormat != "openai") || sc.responsesTerminal || sc.chatStopped {
 		return nil, nil
 	}
 	// Preserve the adapter's compatibility with a complete final event block
@@ -431,11 +444,11 @@ func (sc *StreamConverter) Finish() ([][]byte, *errclass.Error) {
 			return nil, eErr
 		}
 		if done {
-			sc.responsesTerminal = true
 			return events, nil
 		}
 	}
-	if !sc.messageStarted || !validClaudeStopReason(sc.stopReason) {
+	if (sc.sourceFormat == "openai" && !sc.chatTerminal) ||
+		(sc.sourceFormat == "openai-response" && (!sc.messageStarted || !validClaudeStopReason(sc.stopReason))) {
 		sc.finishErr = &errclass.Error{
 			Class:      errclass.ClassUpstream,
 			Message:    "Messages stream ended before message_delta stop_reason or message_stop (truncated upstream stream)",
@@ -444,8 +457,10 @@ func (sc *StreamConverter) Finish() ([][]byte, *errclass.Error) {
 		}
 		return nil, sc.finishErr
 	}
-	events = append(events, sc.responsesCompleted()...)
-	sc.responsesTerminal = true
+	if sc.sourceFormat == "openai-response" {
+		events = append(events, sc.responsesCompleted()...)
+		sc.responsesTerminal = true
+	}
 	return events, nil
 }
 

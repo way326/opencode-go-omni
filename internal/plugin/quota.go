@@ -135,6 +135,32 @@ func (m *Manager) HandleManagement(ctx context.Context, req pluginapi.Management
 	return pluginapi.ManagementResponse{StatusCode: http.StatusNotFound, Body: []byte(`{"error":"unknown quota key"}`)}, nil
 }
 
+func isCatalogDiagnosticsRequest(request []byte) bool {
+	var req pluginapi.ManagementRequest
+	if json.Unmarshal(request, &req) != nil || req.Method != http.MethodGet {
+		return false
+	}
+	const path = "/management/plugins/" + pluginName + "/catalog-diagnostics"
+	return req.Path == "/v0"+path || req.Path == "/v8"+path
+}
+
+func (m *Manager) shutdownDiagnosticsResponse() (pluginapi.ManagementResponse, error) {
+	payload := struct {
+		catalog.Diagnostics
+		Shutdown *shutdownDiagnostic `json:"shutdown_timeout,omitempty"`
+	}{
+		Diagnostics: catalog.Diagnostics{
+			Models: []catalog.ModelDiagnostic{}, Excluded: []catalog.UnsupportedModel{}, Warnings: []string{},
+		},
+		Shutdown: m.shutdownTimeout.Load(),
+	}
+	response, err := quotaJSON(payload)
+	if err == nil {
+		response.Headers.Set("Cache-Control", "no-store")
+	}
+	return response, err
+}
+
 func (m *Manager) handleCatalogDiagnostics() (pluginapi.ManagementResponse, error) {
 	m.mu.RLock()
 	mgr := m.mgr

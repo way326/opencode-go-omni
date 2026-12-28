@@ -125,15 +125,10 @@ func TestStreamConverterClaude(t *testing.T) {
 		t.Fatalf("second fragment wrong: %v", frag[1])
 	}
 
-	// Second tool index in one chunk (text already closed): the still-open
-	// first tool block stops first (close-before-next-start), then start + delta.
+	// A sibling cannot open until the first tool's final fragment is known.
 	evs = feedAll(t, sc, `data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"c2","function":{"name":"g","arguments":"{\"j\":2}"}}]}}]}`)
-	if len(evs) != 3 || evs[0].Name != "content_block_stop" || evs[0].Data["index"] != float64(1) ||
-		evs[1].Data["index"] != float64(2) {
-		t.Fatalf("second tool block wrong: %v", evs)
-	}
-	if blk := evs[1].Data["content_block"].(map[string]any); blk["id"] != "c2" || blk["name"] != "g" {
-		t.Fatalf("second tool_use wrong: %v", evs[1])
+	if len(evs) != 0 {
+		t.Fatalf("second tool must wait for finish: %v", evs)
 	}
 
 	// Empty-choices chunk is ignored.
@@ -143,13 +138,14 @@ func TestStreamConverterClaude(t *testing.T) {
 
 	// finish_reason closes blocks; message_delta is held until the next
 	// data line (the standard include_usage trailer follows finish).
-	// Block 1 was already closed when block 2 started, so one stop remains.
 	evs = feedAll(t, sc, `data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":7,"completion_tokens":5}}`)
-	if len(evs) != 1 {
-		t.Fatalf("want one stop with message_delta deferred, got %v", evs)
+	if len(evs) != 4 || evs[0].Name != "content_block_stop" || evs[0].Data["index"] != float64(1) ||
+		evs[1].Name != "content_block_start" || evs[1].Data["index"] != float64(2) ||
+		evs[2].Name != "content_block_delta" || evs[3].Name != "content_block_stop" || evs[3].Data["index"] != float64(2) {
+		t.Fatalf("queued tool lifecycle wrong: %v", evs)
 	}
-	if evs[0].Name != "content_block_stop" || evs[0].Data["index"] != float64(2) {
-		t.Fatalf("tool block stop wrong: %v", evs)
+	if blk := evs[1].Data["content_block"].(map[string]any); blk["id"] != "c2" || blk["name"] != "g" {
+		t.Fatalf("second tool_use wrong: %v", evs[1])
 	}
 
 	// The post-finish line flushes the held message_delta (the line's own

@@ -13,6 +13,7 @@ window.initializeSettingsPanel = (() => {
     let current = {};
     let apiKeys = [];
     let apiKeysChanged = false;
+    let saveSequence = 0;
 
     function managementKey() {
       try {
@@ -305,46 +306,51 @@ window.initializeSettingsPanel = (() => {
     form.addEventListener("submit", async event => {
       event.preventDefault();
       const save = document.getElementById("save-settings");
+      if (save.disabled) return;
+      const sequence = ++saveSequence;
+      const quotaSequence = beginQuotaCredentialUpdate();
       save.disabled = true;
       try {
         validate();
-        const patch = makePatch();
+        const patch = JSON.parse(JSON.stringify(makePatch()));
         if (!Object.keys(patch).length) {
           showStatus("没有需要保存的更改。", "");
           return;
         }
-        const syncQuotaNames = apiKeysChanged;
-        const expectedRemarks = {
-          remarks: apiKeys.map(entry => typeof entry.remark === "string" ? entry.remark.trim() : ""),
-          previousRemarks: Array.isArray(current["api-keys"]) ? current["api-keys"].map(entry => entry && typeof entry.remark === "string" ? entry.remark.trim() : "") : []
-        };
+        const savedKeysPatch = patch["api-keys"];
         await request(configURL, "PATCH", patch);
-        if (syncQuotaNames) {
+        if (sequence !== saveSequence) return;
+        if (savedKeysPatch) {
           const savedConfig = await request(configURL, "GET");
-          const savedKeys = savedConfig && Array.isArray(savedConfig["api-keys"]) ? savedConfig["api-keys"] : [];
-          const remarksPersisted = savedKeys.length === expectedRemarks.remarks.length && expectedRemarks.remarks.every((remark, index) => {
-            const savedRemark = savedKeys[index] && typeof savedKeys[index].remark === "string" ? savedKeys[index].remark.trim() : "";
-            return savedRemark === remark;
-          });
-          if (!remarksPersisted) throw new Error("CPA 接受了保存请求，但重新读取时备注字段不一致；请确认配置已写回，再重试。密钥内容未显示在错误信息中。");
+          if (sequence !== saveSequence) return;
+          const savedKeys = savedConfig && savedConfig["api-keys"];
+          const remark = entry => typeof entry?.remark === "string" ? entry.remark.trim() : "";
+          if (!Array.isArray(savedKeys) || savedKeys.length !== savedKeysPatch.length ||
+              !savedKeysPatch.every((entry, index) => remark(entry) === remark(savedKeys[index]))) {
+            throw new Error("CPA 接受了保存请求，但重新读取时备注字段不一致；请确认配置已写回，再重试。密钥内容未显示在错误信息中。");
+          }
         }
-        showStatus("配置已写回 CPA；CPA 正在异步重载插件。" + (syncQuotaNames ? "额度页名称会在重载完成后自动同步。" : "") + "请检查 CPA 日志确认插件已成功应用。", "success");
         for (const [key, value] of Object.entries(patch)) {
           if (key === "catalog-url" && value === null) delete current[key];
           else current[key] = value;
         }
-        apiKeysChanged = false;
-        renderKeys();
-        if (syncQuotaNames && typeof window.refreshQuotaCredentials === "function") {
-          window.refreshQuotaCredentials(expectedRemarks).then(updated => {
-            if (updated) showStatus("配置已保存，额度页凭据名称已同步。", "success");
-            else showStatus("配置已保存；CPA 插件可能仍在重载，请稍后返回额度页或刷新页面。", "success");
-          }).catch(() => showStatus("配置已保存；额度名称同步暂未完成，请稍后刷新额度页。", "success"));
+        if (savedKeysPatch && sameJSON(apiKeys, savedKeysPatch)) apiKeysChanged = false;
+        showStatus("配置写回已确认，插件应用待确认。", "success");
+        if (savedKeysPatch) {
+          refreshQuotaCredentials(quotaSequence, true).then(result => {
+            if (sequence !== saveSequence || result === "superseded") return;
+            const detail = {
+              observed: "额度页已读取到更新的凭据列表。",
+              timeout: "等待额度凭据列表更新超时，请稍后刷新额度页。",
+              failed: "额度凭据列表读取失败，请稍后刷新额度页。"
+            }[result];
+            if (detail) showStatus("配置写回已确认，插件应用待确认。" + detail, "success");
+          });
         }
       } catch (error) {
-        showStatus(error instanceof Error ? error.message : "保存失败，请检查 CPA 管理接口和配置。", "error");
+        if (sequence === saveSequence) showStatus(error instanceof Error ? error.message : "保存失败，请检查 CPA 管理接口和配置。", "error");
       } finally {
-        save.disabled = false;
+        if (sequence === saveSequence) save.disabled = false;
       }
     });
     request(configURL, "GET").then(fill).catch(error => showStatus(error.message || "读取设置失败。", "error"));

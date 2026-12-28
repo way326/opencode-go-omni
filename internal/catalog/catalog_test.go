@@ -1148,37 +1148,26 @@ func TestSwapPublicUpstreamCrossKeyCollision(t *testing.T) {
 	}
 }
 
-// TestRefreshDataKeyAbsentVsEmpty pins the absence-vs-empty split: a body
-// without a "data" key is upstream shape drift — the snapshot clears like an
-// empty plan AND a diagnostic is recorded — while a present-but-empty array
-// is an intended clear that stays silent.
 func TestRefreshDataKeyAbsentVsEmpty(t *testing.T) {
-	fc := &fakeClient{resp: pluginapi.HTTPResponse{
-		StatusCode: 200,
-		Body:       []byte(`{"data":[{"id":"glm-5.2"}]}`),
-	}}
+	fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[{"id":"glm-5.2"}]}`)}}
 	m := newManager(testCfg(), fc)
 	mustRefresh(t, m)
-
-	const driftWarn = `upstream catalog response missing "data" field`
-
-	// Key absent: cleared snapshot plus shape-drift warning.
-	fc.set(pluginapi.HTTPResponse{
-		StatusCode: 200,
-		Body:       []byte(`{"object":"list","url":"/v1/models"}`),
-	}, nil)
-	mustRefresh(t, m)
-	if got := m.Models(); len(got) != 0 {
-		t.Fatalf("absent data key kept stale models: %+v", got)
-	}
-	found := false
-	for _, w := range m.Warnings() {
-		if w == driftWarn {
-			found = true
+	lastSuccess := *m.Diagnostics().LastSuccess
+	for _, tc := range []struct{ body, category string }{
+		{`{}`, "missing catalog data field"},
+		{`{"data":null}`, "null catalog data field"},
+		{`{"data":{}}`, "invalid catalog data array"},
+		{` null `, "null catalog object"},
+		{`{"data":`, "invalid json"},
+	} {
+		fc.set(pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(tc.body)}, nil)
+		if err := m.Refresh(t.Context(), testKey); err == nil {
+			t.Errorf("accepted malformed catalog %s", tc.body)
 		}
-	}
-	if !found {
-		t.Fatalf("warnings = %v, want %q", m.Warnings(), driftWarn)
+		d := m.Diagnostics()
+		if d.LastFailureCategory != tc.category || !d.Stale || !d.LastSuccess.Equal(lastSuccess) || d.RoutableCount != 1 {
+			t.Errorf("unexpected diagnostics for %s: %+v", tc.body, d)
+		}
 	}
 
 	// Key present but empty array: intended clear, no warning.
@@ -1189,5 +1178,83 @@ func TestRefreshDataKeyAbsentVsEmpty(t *testing.T) {
 	}
 	if got := m.Warnings(); len(got) != 0 {
 		t.Fatalf("intended clear must stay silent, got %v", got)
+	}
+}
+
+func TestMalformedCatalogWithoutUsableSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		stale, seed bool
+	}{
+		{"first load with stale", true, false}, {"first load without stale", false, false}, {"fail closed with prior models", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testCfg()
+			cfg.Catalog.StaleWhileUnavailable = tc.stale
+			fc := &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[{"id":"glm-5.2"}]}`)}}
+			m := newManager(cfg, fc)
+			if tc.seed {
+				mustRefresh(t, m)
+			}
+			fc.set(pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":null}`)}, nil)
+			if err := m.Refresh(t.Context(), testKey); err == nil {
+				t.Fatal("malformed catalog succeeded")
+			}
+			d := m.Diagnostics()
+			if d.HasSnapshot || d.Stale || d.RoutableCount != 0 || d.LastFailure == nil || (d.LastSuccess != nil) != tc.seed {
+				t.Fatalf("diagnostics: %+v", d)
+			}
+			fc.set(pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"data":[{"id":"glm-5.2"}]}`)}, nil)
+			mustRefresh(t, m)
+			if d := m.Diagnostics(); !d.HasSnapshot || d.Stale || d.RoutableCount != 1 {
+				t.Fatalf("recovered diagnostics: %+v", d)
+			}
+		})
+	}
+}
+
+func TestDiscoveryCredentialRemovalPreventsStaleSeed(t *testing.T) {
+	cfg := testCfg()
+	cfg.APIKeys = []config.APIKey{{Value: "synthetic-first"}, {Value: "synthetic-second"}}
+	first, second := http.StatusOK, http.StatusServiceUnavailable
+	client := hostClientFunc(func(_ context.Context, req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+		if req.Headers.Get("Authorization") == "Bearer synthetic-first" {
+			return pluginapi.HTTPResponse{StatusCode: first, Body: []byte(`{"data":[{"id":"glm-original"}]}`)}, nil
+		}
+		return pluginapi.HTTPResponse{StatusCode: second, Body: []byte(`{"data":[{"id":"glm-replacement"}]}`)}, nil
+	})
+	before := New(cfg, client)
+	if _, err := before.RefreshConfigured(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	first = http.StatusUnauthorized
+	reconfigured := New(cfg, client)
+	if attempts, err := reconfigured.RefreshConfigured(t.Context()); attempts != 2 || err == nil {
+		t.Fatalf("attempts=%d err=%v", attempts, err)
+	}
+	reconfigured.SeedFrom(before)
+	if !reconfigured.Diagnostics().Stale {
+		t.Fatal("reconfigure with the same credentials lost the stale snapshot")
+	}
+	removed := cfg
+	removed.APIKeys = removed.APIKeys[1:]
+	replacement := New(removed, client)
+	replacement.SeedFrom(before)
+	if replacement.Diagnostics().HasSnapshot {
+		t.Fatal("seed crossed a credential removal")
+	}
+	second = http.StatusForbidden
+	if attempts, err := before.RefreshConfigured(t.Context()); attempts != 2 || err == nil {
+		t.Fatalf("attempts=%d err=%v", attempts, err)
+	}
+	if d := before.Diagnostics(); !d.HasSnapshot || !d.Stale || d.LastFailureCategory != "http 403" {
+		t.Fatalf("authentication failover diagnostics: %+v", d)
+	}
+	second = http.StatusOK
+	if _, err := before.RefreshConfigured(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := before.Lookup("glm-replacement"); !ok {
+		t.Fatal("failover did not publish the replacement catalog")
 	}
 }

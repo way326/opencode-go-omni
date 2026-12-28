@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
@@ -40,7 +41,7 @@ const registerRefreshTimeout = 10 * time.Second
 // Catalog refresh failures should be retried well before the normal catalog
 // interval. Retry cadence is bounded to avoid turning a persistent outage into
 // a high-frequency request loop.
-var (
+const (
 	catalogRetryInitialDelay = 5 * time.Second
 	catalogRetryMaxDelay     = 5 * time.Minute
 )
@@ -48,6 +49,10 @@ var (
 // Manager owns dispatcher state (config snapshot, catalog manager, refresh
 // loop) and routes every RPC method. Safe for concurrent HandleCall use.
 type Manager struct {
+	// Set on construction, before starting any refresh loop.
+	retryInitial time.Duration
+	retryMax     time.Duration
+
 	bridge *HostBridge // immutable after NewManager
 	// authSync serializes catalog revision writes across lifecycle and ticker
 	// callbacks owned by this Manager.
@@ -66,6 +71,7 @@ type Manager struct {
 	rpcActive           int
 	rpcClosing          bool
 	rpcShutdownComplete bool
+	shutdownTimeout     atomic.Pointer[shutdownDiagnostic]
 	rpcEpoch            uint64 // invalidates lifecycle calls queued before shutdown
 
 	mu  sync.RWMutex
@@ -84,14 +90,16 @@ type Manager struct {
 
 // NewManager returns a dispatcher whose outbound traffic flows through bridge.
 func NewManager(bridge *HostBridge) *Manager {
-	return &Manager{bridge: bridge, authSync: newCatalogRevisionSyncer(bridge)}
+	return &Manager{
+		bridge: bridge, authSync: newCatalogRevisionSyncer(bridge),
+		retryInitial: catalogRetryInitialDelay, retryMax: catalogRetryMaxDelay,
+	}
 }
 
 // HandleCall dispatches one RPC method and returns envelope bytes. Handler
 // failures travel inside the envelope; a recovered panic becomes a
 // "plugin_error" envelope so the host process never dies with us.
 func (m *Manager) HandleCall(method string, request []byte) (resp []byte, err error) {
-	debugTrace("handle method=%s request_bytes=%d", method, len(request))
 	defer func() {
 		// Defensive: host-boundary panics are goroutine-contained (see
 		// HostBridge.callWithTimeout); this guards future handler bugs.
@@ -105,6 +113,11 @@ func (m *Manager) HandleCall(method string, request []byte) (resp []byte, err er
 		method != pluginabi.MethodPluginShutdown {
 		release, ok := m.enterRPC()
 		if !ok {
+			// This endpoint reports a bounded snapshot without entering the host.
+			if method == pluginabi.MethodManagementHandle && isCatalogDiagnosticsRequest(request) {
+				resp, _ := m.shutdownDiagnosticsResponse()
+				return okEnvelope(resp), nil
+			}
 			return ErrEnvelope("plugin_shutting_down", "plugin is draining active work"), nil
 		}
 		defer release()
@@ -131,7 +144,6 @@ func (m *Manager) HandleCall(method string, request []byte) (resp []byte, err er
 		if err != nil {
 			return ErrEnvelope("auth_failure", err.Error()), nil
 		}
-		debugTrace("auth parse response provider=%s id=%s credential_ref_present=%t credential_ref_bytes=%d storage_json_bytes=%d", resp.Auth.Provider, resp.Auth.ID, isCanonicalCredentialID(resp.Auth.ID), len(resp.Auth.ID), len(resp.Auth.StorageJSON))
 		return okEnvelope(resp), nil
 	case pluginabi.MethodAuthLoginStart:
 		var req struct {
@@ -366,7 +378,7 @@ func (m *Manager) handleLifecycleAdmitted(request []byte, epoch uint64) ([]byte,
 	}
 	cfg, err := config.Load(req.ConfigYAML)
 	if err != nil {
-		debugTrace("lifecycle config_error=%s", err.Error())
+		debugTrace("lifecycle phase=config failed=true")
 		return ErrEnvelope("invalid_config", err.Error()), nil
 	}
 	m.lifeMu.Lock()
@@ -389,7 +401,7 @@ func (m *Manager) handleLifecycleAdmitted(request []byte, epoch uint64) ([]byte,
 			debugTrace("lifecycle literal_api_key_warning affected_keys=%d", literalKeys)
 		}
 	}
-	debugTrace("lifecycle config_loaded key_count=%d prefix_enabled=%t prefix=%s", len(cfg.APIKeys), cfg.ModelPrefix.Enabled, cfg.ModelPrefix.Value)
+	debugTrace("lifecycle config_loaded key_count=%d prefix_enabled=%t", len(cfg.APIKeys), cfg.ModelPrefix.Enabled)
 	var entries []pluginapi.HostAuthFileEntry
 	if m.bridge != nil {
 		listCtx, listCancel := context.WithTimeout(context.Background(), registerRefreshTimeout)
@@ -495,6 +507,32 @@ func (m *Manager) handleModels() ([]byte, error) {
 // can shrink it.
 var shutdownDrainTimeout = 15 * time.Second
 
+const (
+	drainRefresh int32 = iota
+	drainStreamAdmission
+	drainRPC
+	drainHostWork
+)
+
+func drainPhase(phase int32) string {
+	switch phase {
+	case drainRefresh:
+		return "refresh"
+	case drainStreamAdmission:
+		return "stream_admission"
+	case drainRPC:
+		return "rpc"
+	default:
+		return "host_work"
+	}
+}
+
+type shutdownDiagnostic struct {
+	Phase    string `json:"phase"`
+	RPCs     int    `json:"active_rpcs"`
+	HostWork int    `json:"host_work"`
+}
+
 // handleShutdown stops the refresh loop, drains orphaned host callbacks,
 // and clears state. The drain matters on Unix: the SDK loader frees host_api
 // and dlclose's the plugin immediately after this export returns
@@ -504,36 +542,39 @@ func (m *Manager) handleShutdown() ([]byte, error) {
 	m.lifeMu.Lock()
 	defer m.lifeMu.Unlock()
 	m.closeRPCGate()
-	oldDone := m.closeStop()
-	if oldDone != nil {
+	var phase atomic.Int32
+	phase.Store(drainRefresh)
+	diagnosticDone := make(chan struct{})
+	timer := time.AfterFunc(shutdownDrainTimeout, func() {
+		defer close(diagnosticDone)
+		m.rpcMu.Lock()
+		active := m.rpcActive
+		m.rpcMu.Unlock()
+		inFlight := 0
+		if m.bridge != nil {
+			inFlight = m.bridge.inFlight.active()
+		}
+		m.shutdownTimeout.Store(&shutdownDiagnostic{
+			Phase: drainPhase(phase.Load()), RPCs: active, HostWork: inFlight,
+		})
+	})
+	if oldDone := m.closeStop(); oldDone != nil {
 		<-oldDone
 	}
 	if m.bridge != nil {
+		phase.Store(drainStreamAdmission)
 		m.bridge.BeginShutdown()
 	}
-
-	deadline := time.Now().Add(shutdownDrainTimeout)
-	warned := false
-	warnStillDraining := func() {
-		if warned {
-			return
-		}
-		warned = true
-		message := "shutdown drain exceeded its diagnostic timeout; work is still in flight"
-		debugTrace("%s", message)
-	}
-
-	if !m.waitRPCs(time.Until(deadline)) {
-		warnStillDraining()
-		m.waitRPCsForever()
-	}
+	phase.Store(drainRPC)
+	m.waitRPCsForever()
+	phase.Store(drainHostWork)
 	if m.bridge != nil {
-		remaining := time.Until(deadline)
-		if remaining <= 0 || !m.bridge.WaitForInFlight(remaining) {
-			warnStillDraining()
-			m.bridge.WaitForInFlightForever()
-		}
+		m.bridge.WaitForInFlightForever()
 	}
+	if !timer.Stop() {
+		<-diagnosticDone
+	}
+
 	m.mu.Lock()
 	m.cfg, m.mgr = config.Config{}, nil
 	m.mu.Unlock()
@@ -587,29 +628,6 @@ func (m *Manager) closeRPCGate() {
 	m.rpcMu.Unlock()
 }
 
-func (m *Manager) waitRPCs(timeout time.Duration) bool {
-	m.rpcMu.Lock()
-	m.initRPCIdleLocked()
-	idle := m.rpcIdle
-	m.rpcMu.Unlock()
-	if timeout <= 0 {
-		select {
-		case <-idle:
-			return true
-		default:
-			return false
-		}
-	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case <-idle:
-		return true
-	case <-timer.C:
-		return false
-	}
-}
-
 func (m *Manager) waitRPCsForever() {
 	m.rpcMu.Lock()
 	m.initRPCIdleLocked()
@@ -641,6 +659,7 @@ func (m *Manager) reopenAfterShutdown(epoch uint64) bool {
 		m.bridge.ReopenAfterShutdown()
 	}
 	m.rpcShutdownComplete = false
+	m.shutdownTimeout.Store(nil)
 	m.rpcClosing = false
 	return true
 }
@@ -663,21 +682,26 @@ func (m *Manager) startRefreshLoop(cfg config.Config, mgr *catalog.Manager, inte
 	// required because the loop body blocks inside refreshOnce while a tick
 	// runs and cannot select on stop itself.
 	stopCtx, cancel := context.WithCancel(context.Background())
+	watcherDone := make(chan struct{})
 	go func() {
-		<-stop
-		cancel()
+		defer close(watcherDone)
+		select {
+		case <-stop:
+			cancel()
+		case <-stopCtx.Done():
+		}
 	}()
 	go func() {
-		retryDelay := catalogRetryInitialDelay
+		initialDelay := m.nextCatalogRetryDelay(0)
+		retryDelay := initialDelay
 		nextDelay := interval
 		retrying := initialRefreshFailed
 		if retrying {
 			nextDelay = retryDelay
 		}
 		timer := time.NewTimer(nextDelay)
-		defer close(done)
+		defer func() { cancel(); <-watcherDone; close(done) }()
 		defer timer.Stop()
-		defer cancel()
 		for {
 			select {
 			case <-stop:
@@ -700,15 +724,15 @@ func (m *Manager) startRefreshLoop(cfg config.Config, mgr *catalog.Manager, inte
 				}()
 				if refreshErr != nil {
 					if retrying {
-						retryDelay = nextCatalogRetryDelay(retryDelay)
+						retryDelay = m.nextCatalogRetryDelay(retryDelay)
 					} else {
-						retryDelay = catalogRetryInitialDelay
+						retryDelay = initialDelay
 					}
 					retrying = true
 					nextDelay = retryDelay
 				} else {
 					retrying = false
-					retryDelay = catalogRetryInitialDelay
+					retryDelay = initialDelay
 					nextDelay = interval
 				}
 				timer.Reset(nextDelay)
@@ -717,12 +741,19 @@ func (m *Manager) startRefreshLoop(cfg config.Config, mgr *catalog.Manager, inte
 	}()
 }
 
-func nextCatalogRetryDelay(current time.Duration) time.Duration {
+func (m *Manager) nextCatalogRetryDelay(current time.Duration) time.Duration {
 	if current <= 0 {
+		if m.retryInitial > 0 {
+			return m.retryInitial
+		}
 		return catalogRetryInitialDelay
 	}
-	if current >= catalogRetryMaxDelay/2 {
-		return catalogRetryMaxDelay
+	maxDelay := m.retryMax
+	if maxDelay <= 0 {
+		maxDelay = catalogRetryMaxDelay
+	}
+	if current >= maxDelay-current {
+		return maxDelay
 	}
 	return current * 2
 }

@@ -70,8 +70,8 @@ func TestCombinedManagementPageContainsSettingsViewAndSecurityHeaders(t *testing
 		"apiKeys[index].remark = remarkInput.value",
 		"const savedConfig = await request(configURL, \"GET\")",
 		"CPA 接受了保存请求，但重新读取时备注字段不一致",
-		"window.refreshQuotaCredentials(expectedRemarks)",
-		"额度页名称会在重载完成后自动同步",
+		"refreshQuotaCredentials(quotaSequence, true)",
+		"配置写回已确认，插件应用待确认。",
 		"remove.textContent = \"从配置移除\"",
 		"从本插件配置移除 Key",
 		"不会删除 CPA 已生成的 Auth 记录，也不会撤销上游 Key",
@@ -98,9 +98,7 @@ func TestCombinedManagementPageContainsSettingsViewAndSecurityHeaders(t *testing
 		strings.Contains(resources.QuotaPage, "localStorage.setItem(\"opencode-go-omni:diagnostics\"") {
 		t.Fatal("catalog diagnostics must not be persisted in browser storage")
 	}
-	if !strings.Contains(resources.QuotaPage, "cards[index]?.label === remark") || !strings.Contains(resources.QuotaPage, "cards[index]?.label !== previousRemarks[index]") || !strings.Contains(resources.QuotaPage, "quotaRefreshSequence") {
-		t.Fatal("quota page does not refresh credential names after plugin configuration reload")
-	}
+
 	if !strings.Contains(resources.QuotaPage, "modelLabel(model.name, model.client_id)") || !strings.Contains(resources.QuotaPage, "modelLabel(model.name, model.upstream_id)") {
 		t.Fatal("catalog diagnostics do not render model display names with IDs")
 	}

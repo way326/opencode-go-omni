@@ -16,6 +16,7 @@ import (
 
 func TestManagementRegistration(t *testing.T) {
 	m := NewManager(nil)
+	t.Cleanup(func() { _, _ = m.HandleCall(pluginabi.MethodPluginShutdown, nil) })
 	var got struct {
 		Routes    []struct{ Method, Path string }            `json:"routes"`
 		Resources []struct{ Path, Menu, Description string } `json:"resources"`
@@ -185,7 +186,7 @@ func TestQuotaPageUsesManualSessionCache(t *testing.T) {
 		"catch (_) {}",
 		"Object.entries(cache)",
 		"values.set(keyID, entry.usage)",
-		"cache[card.key_id] = {usage: result.usage, fetched_at: timestamp}",
+		"cache[keyID] = {usage: result.usage, fetched_at: timestamp}",
 		"delete cache[keyID]",
 		"new Set(cards.map(card => card.key_id))",
 		"toLocaleString",

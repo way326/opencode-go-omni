@@ -42,7 +42,7 @@ func mustCatalogRevision(t *testing.T, models []pluginapi.ModelInfo) string {
 }
 
 func TestHandleModelsUsesPublishedModelProjection(t *testing.T) {
-	m, _ := newTestManager(catalogResponder(true, testCatalogJSON))
+	m, _ := newTestManager(catalogResponder(true, `{"data":[{"id":"glm-5.3","limit":{"context":200000,"input":170000,"output":30000}}]}`))
 	t.Cleanup(func() { _, _ = m.HandleCall(pluginabi.MethodPluginShutdown, nil) })
 	if env := decodeEnv(t, mustHandle(t, m, pluginabi.MethodPluginRegister, lifecycleRequestBody(testValidYAML))); !env.OK {
 		t.Fatalf("register failed: %v", env.Error)
@@ -52,6 +52,10 @@ func TestHandleModelsUsesPublishedModelProjection(t *testing.T) {
 	decodeResult(t, mustHandle(t, m, pluginabi.MethodModelStatic, nil), &static)
 	if want := m.servedModelInfos(); !reflect.DeepEqual(static.Models, want) {
 		t.Fatalf("model.static = %#v, want published projection %#v", static.Models, want)
+	}
+	if len(static.Models) != 1 || static.Models[0].InputTokenLimit != 170000 ||
+		static.Models[0].ContextLength != 200000 || static.Models[0].MaxCompletionTokens != 30000 {
+		t.Fatalf("model.static limits = %+v", static.Models)
 	}
 	var forAuth pluginapi.ModelResponse
 	decodeResult(t, mustHandle(t, m, pluginabi.MethodModelForAuth, []byte("{}")), &forAuth)
@@ -125,6 +129,7 @@ func TestCatalogRevisionCoversPublishedFields(t *testing.T) {
 	changes := map[string]func(*pluginapi.ModelInfo){
 		"id":                    func(m *pluginapi.ModelInfo) { m.ID = "opencode-go/glm-5.3-next" },
 		"display name":          func(m *pluginapi.ModelInfo) { m.DisplayName = "GLM 5.3 Next" },
+		"input token limit":     func(m *pluginapi.ModelInfo) { m.InputTokenLimit++ },
 		"context length":        func(m *pluginapi.ModelInfo) { m.ContextLength++ },
 		"max completion tokens": func(m *pluginapi.ModelInfo) { m.MaxCompletionTokens++ },
 		"input modalities":      func(m *pluginapi.ModelInfo) { m.SupportedInputModalities = append(m.SupportedInputModalities, "audio") },

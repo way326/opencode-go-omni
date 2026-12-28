@@ -971,6 +971,7 @@ func TestReconfigureSwapsPrefixIDs(t *testing.T) {
 
 func TestRefreshFailureStillRegistersAndWarnsWithoutSecrets(t *testing.T) {
 	m, f := newTestManager(catalogResponder(false, ""))
+	t.Cleanup(func() { _, _ = m.HandleCall("plugin.shutdown", nil) })
 	resp, err := m.HandleCall("plugin.register", lifecycleRequestBody(testValidYAML))
 	if err != nil {
 		t.Fatalf("register: %v", err)
@@ -1193,6 +1194,7 @@ func TestShutdownDrainTimeoutPolicy(t *testing.T) {
 // succeeds under FR-002 stale semantics.
 func TestRegisterSurvivesNilHostBridge(t *testing.T) {
 	m := &Manager{}
+	t.Cleanup(func() { _, _ = m.HandleCall("plugin.shutdown", nil) })
 	resp, err := m.HandleCall("plugin.register", lifecycleRequestBody(testValidYAML))
 	if err != nil {
 		t.Fatalf("register must not surface as Go error: %v", err)

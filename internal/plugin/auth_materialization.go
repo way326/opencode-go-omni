@@ -51,7 +51,6 @@ func (m *Manager) materializeAuthRecordsFromList(ctx context.Context, cfg config
 		if err := m.bridge.AuthSave(ctx, pluginapi.HostAuthSaveRequest{Name: name, JSON: record}); err != nil {
 			return err
 		}
-		debugTrace("auth materialized id=%s file=%s credential_ref_present=true", id, name)
 	}
 	return nil
 }

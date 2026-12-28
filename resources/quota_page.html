@@ -238,6 +238,9 @@ __SETTINGS_STYLES__
   let diagnosticsStatus = "diagnosticsLoading";
   let diagnosticsSequence = 0;
   let quotaRefreshSequence = 0;
+  let listRequest = null;
+  const refreshingCards = new Set();
+  let refreshProgress = null;
   let cache = {};
   try {
     const stored = sessionStorage.getItem(storageKey);
@@ -296,7 +299,7 @@ __SETTINGS_STYLES__
     if (diagnosticsData) renderCatalogDiagnostics(diagnosticsData);
     else showDiagnosticsStatus(diagnosticsStatus);
     if (pageStatus) showStatus(pageStatus, pageError);
-    else render(currentCards);
+    else render();
   }
   function auth() {
     const raw = localStorage.getItem("cli-proxy-auth");
@@ -315,11 +318,11 @@ __SETTINGS_STYLES__
       return "";
     } catch (_) { return ""; }
   }
-  function request(body) {
+  function request(body, signal) {
     const headers = {"Content-Type": "application/json"};
     const key = auth();
     if (key) headers.Authorization = "Bearer " + key;
-    return fetch(endpoint, {method: "POST", headers, body: JSON.stringify(body)}).then(async response => {
+    return fetch(endpoint, {method: "POST", headers, signal, body: JSON.stringify(body)}).then(async response => {
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || "Request failed");
       return data;
@@ -418,9 +421,13 @@ __SETTINGS_STYLES__
     meta.append(status, resetsAt);
     row.append(track, meta);
   }
-  function render(cards) {
-    currentCards = cards;
-    if (refreshAllBtn) { refreshAllBtn.hidden = cards.length === 0; refreshAllBtn.disabled = isRefreshingAll; }
+  function render() {
+    const cards = currentCards;
+    if (refreshAllBtn) {
+      refreshAllBtn.hidden = cards.length === 0;
+      refreshAllBtn.disabled = Boolean(listRequest) || isRefreshingAll || refreshingCards.size > 0;
+      refreshAllBtn.textContent = refreshProgress ? copy().refreshing(...refreshProgress) : translate("refreshAll");
+    }
     if (!cards.length) { showStatus("noCredentials"); return; }
     pageStatus = "";
     pageError = null;
@@ -447,76 +454,142 @@ __SETTINGS_STYLES__
       if (updated) { const timestamp = document.createElement("p"); timestamp.className = "quota-updated"; const time = document.createElement("time"); time.dateTime = updated; time.textContent = translate("updated") + " " + formatTimestamp(updated); timestamp.appendChild(time); section.appendChild(timestamp); }
       const actions = document.createElement("div"); actions.className = "quota-actions";
       const button = document.createElement("button"); button.className = "quota-refresh"; button.textContent = translate("refresh"); button.setAttribute("aria-label", translate("refreshCredential") + " " + credentialAccessibleName(labelText));
-      if (isRefreshingAll) button.disabled = true;
+      button.disabled = Boolean(listRequest) || isRefreshingAll || refreshingCards.has(card.key_id);
       const error = document.createElement("span"); error.className = "quota-error"; error.setAttribute("role", "status");
       if (cardErrors.has(card.key_id)) error.textContent = displayError(cardErrors.get(card.key_id));
-      button.onclick = () => { button.disabled = true; error.textContent = ""; cardErrors.delete(card.key_id); request({key_id: card.key_id}).then(result => { const timestamp = new Date().toISOString(); values.set(card.key_id, result.usage); fetchedAt.set(card.key_id, timestamp); cache[card.key_id] = {usage: result.usage, fetched_at: timestamp}; saveCache(); render(cards); }).catch(err => { cardErrors.set(card.key_id, err); error.textContent = displayError(err); button.disabled = false; }); };
+      button.onclick = async () => {
+        if (button.disabled) return;
+        const sequence = quotaRefreshSequence;
+        refreshingCards.add(card.key_id);
+        cardErrors.delete(card.key_id);
+        render();
+        try {
+          await refreshCard(card.key_id, sequence);
+        } finally {
+          if (sequence === quotaRefreshSequence) {
+            refreshingCards.delete(card.key_id);
+            render();
+          }
+        }
+      };
       actions.append(button, error); section.appendChild(actions); grid.appendChild(section);
     });
     app.appendChild(grid);
 
-    if (refreshAllBtn) {
-      refreshAllBtn.onclick = async () => {
-        if (!cards.length || refreshAllBtn.disabled) return;
-        refreshAllBtn.disabled = true;
-        isRefreshingAll = true;
-        const cardButtons = Array.from(document.querySelectorAll(".quota-refresh"));
-        cardButtons.forEach(btn => btn.disabled = true);
+  }
 
-        try {
-          for (let i = 0; i < cards.length; i++) {
-            const card = cards[i];
-            refreshAllBtn.textContent = copy().refreshing(i + 1, cards.length);
-            try {
-              const result = await request({key_id: card.key_id});
-              const timestamp = new Date().toISOString();
-              values.set(card.key_id, result.usage);
-              fetchedAt.set(card.key_id, timestamp);
-              cache[card.key_id] = {usage: result.usage, fetched_at: timestamp};
-              saveCache();
-              cardErrors.delete(card.key_id);
-              render(cards);
-            } catch (err) {
-              cardErrors.set(card.key_id, err);
-              render(cards);
-            }
-            if (i < cards.length - 1) {
-              await new Promise(resolve => setTimeout(resolve, 250));
-            }
-          }
-        } finally {
-          isRefreshingAll = false;
-          render(cards);
-          refreshAllBtn.textContent = translate("refreshAll");
-          refreshAllBtn.disabled = false;
-        }
-      };
+  async function refreshCard(keyID, sequence) {
+    try {
+      const result = await request({key_id: keyID});
+      if (sequence !== quotaRefreshSequence) return;
+      const timestamp = new Date().toISOString();
+      values.set(keyID, result.usage);
+      fetchedAt.set(keyID, timestamp);
+      cache[keyID] = {usage: result.usage, fetched_at: timestamp};
+      cardErrors.delete(keyID);
+      saveCache();
+    } catch (error) {
+      if (sequence === quotaRefreshSequence) cardErrors.set(keyID, error);
     }
   }
-  window.refreshQuotaCredentials = async expectedRemarks => {
-    const sequence = ++quotaRefreshSequence;
-    const remarks = expectedRemarks && Array.isArray(expectedRemarks.remarks) ? expectedRemarks.remarks.map(value => typeof value === "string" ? value.trim() : "") : [];
-    const previousRemarks = expectedRemarks && Array.isArray(expectedRemarks.previousRemarks) ? expectedRemarks.previousRemarks.map(value => typeof value === "string" ? value.trim() : "") : [];
-    for (let attempt = 0; attempt < 24; attempt++) {
-      try {
-        const result = await request({});
-        const cards = Array.isArray(result.cards) ? result.cards : [];
-        const namesReady = cards.length === remarks.length && remarks.every((remark, index) => remark ? cards[index]?.label === remark : !previousRemarks[index] || cards[index]?.label !== previousRemarks[index]);
-        if (sequence !== quotaRefreshSequence) return false;
-        if (namesReady) {
-          const configured = new Set(cards.map(card => card.key_id));
-          Object.keys(cache).forEach(keyID => { if (!configured.has(keyID)) { delete cache[keyID]; values.delete(keyID); fetchedAt.delete(keyID); } });
-          saveCache();
-          render(cards);
-          return true;
+
+  refreshAllBtn.onclick = async () => {
+    if (refreshAllBtn.disabled || !currentCards.length) return;
+    const sequence = quotaRefreshSequence;
+    const cards = currentCards;
+    isRefreshingAll = true;
+    try {
+      for (let i = 0; i < cards.length && sequence === quotaRefreshSequence; i++) {
+        refreshProgress = [i + 1, cards.length];
+        render();
+        await refreshCard(cards[i].key_id, sequence);
+        if (i < cards.length - 1 && sequence === quotaRefreshSequence) {
+          await new Promise(resolve => setTimeout(resolve, 250));
         }
-      } catch (_) {
-        if (sequence !== quotaRefreshSequence) return false;
       }
-      await new Promise(resolve => setTimeout(resolve, 250));
+    } finally {
+      if (sequence === quotaRefreshSequence) {
+        isRefreshingAll = false;
+        refreshProgress = null;
+        render();
+      }
     }
-    return false;
   };
+
+  function beginQuotaCredentialUpdate() {
+    const sequence = ++quotaRefreshSequence;
+    if (listRequest) listRequest.abort();
+    listRequest = null;
+    isRefreshingAll = false;
+    refreshProgress = null;
+    refreshingCards.clear();
+    if (currentCards.length) render();
+    return sequence;
+  }
+
+  function applyQuotaCards(cards) {
+    const configured = new Set(cards.map(card => card.key_id));
+    for (const keyID of Object.keys(cache)) {
+      if (!configured.has(keyID)) delete cache[keyID];
+    }
+    for (const records of [values, fetchedAt, cardErrors]) {
+      for (const keyID of records.keys()) {
+        if (!configured.has(keyID)) records.delete(keyID);
+      }
+    }
+    saveCache();
+    currentCards = cards;
+    render();
+  }
+
+  function cardListIdentity(cards) {
+    return JSON.stringify(cards.map(card => [card.key_id, card.label]));
+  }
+
+  async function refreshQuotaCredentials(sequence, waitForChange = false) {
+    if (sequence !== quotaRefreshSequence) return "superseded";
+    const previous = cardListIdentity(currentCards);
+    const controller = new AbortController();
+    listRequest = controller;
+    if (currentCards.length) render();
+    const timeout = setTimeout(() => controller.abort(), 6000);
+    let receivedList = false;
+    let sawError = false;
+    try {
+      while (!controller.signal.aborted) {
+        try {
+          const result = await request({}, controller.signal);
+          if (sequence !== quotaRefreshSequence) return "superseded";
+          if (controller.signal.aborted) break;
+          if (!Array.isArray(result.cards)) throw new Error("invalid quota credential list");
+          receivedList = true;
+          if (!waitForChange || cardListIdentity(result.cards) !== previous) {
+            // The list is observable, but the config endpoint supplies no
+            // applied revision that ties it to a particular PATCH.
+            applyQuotaCards(result.cards);
+            return "observed";
+          }
+        } catch (error) {
+          if (sequence !== quotaRefreshSequence) return "superseded";
+          if (!controller.signal.aborted) sawError = true;
+          if (!waitForChange && !controller.signal.aborted) {
+            if (!currentCards.length) showStatus("unableToLoad", error);
+            return "failed";
+          }
+        }
+        if (!controller.signal.aborted) await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      if (sequence !== quotaRefreshSequence) return "superseded";
+      if (!waitForChange && !currentCards.length) showStatus("unableToLoad");
+      return receivedList || !sawError ? "timeout" : "failed";
+    } finally {
+      clearTimeout(timeout);
+      if (sequence === quotaRefreshSequence) {
+        listRequest = null;
+        if (currentCards.length) render();
+      }
+    }
+  }
   __SETTINGS_SCRIPT__
   settingsBtn.addEventListener("click", () => {
     quotaView.hidden = true;
@@ -527,12 +600,13 @@ __SETTINGS_STYLES__
     settingsView.hidden = true;
     quotaView.hidden = false;
     loadCatalogDiagnostics();
+    if (!listRequest && auth()) refreshQuotaCredentials(beginQuotaCredentialUpdate());
   });
   window.addEventListener("cpa-language-change", applyLanguage);
   applyLanguage();
   loadCatalogDiagnostics();
   if (!auth()) { showStatus("rememberPassword"); return; }
-  request({}).then(result => { const cards = result.cards || []; const configured = new Set(cards.map(card => card.key_id)); Object.keys(cache).forEach(keyID => { if (!configured.has(keyID)) { delete cache[keyID]; values.delete(keyID); fetchedAt.delete(keyID); } }); saveCache(); render(cards); }).catch(err => showStatus("unableToLoad", err));
+  refreshQuotaCredentials(beginQuotaCredentialUpdate());
 })();
 </script>
 </body>

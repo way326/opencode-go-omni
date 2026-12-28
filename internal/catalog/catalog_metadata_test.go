@@ -139,7 +139,7 @@ func TestDiagnosticsReportRefreshStateAndRoutingWithoutSecrets(t *testing.T) {
 
 func TestSeedFromKeepsNewConfigurationFailureWithEmptySnapshot(t *testing.T) {
 	prev := newManager(testCfg(), &fakeClient{
-		resp: pluginapi.HTTPResponse{StatusCode: http.StatusOK, Body: []byte(`{}`)},
+		resp: pluginapi.HTTPResponse{StatusCode: http.StatusOK, Body: []byte(`{"data":[]}`)},
 	})
 	m := newManager(testCfg(), &fakeClient{resp: pluginapi.HTTPResponse{StatusCode: http.StatusServiceUnavailable}})
 	if err := m.Refresh(t.Context(), testKey); err == nil {
@@ -151,7 +151,7 @@ func TestSeedFromKeepsNewConfigurationFailureWithEmptySnapshot(t *testing.T) {
 	d := m.Diagnostics()
 	if !d.HasSnapshot || !d.Stale || d.RoutableCount != 0 ||
 		d.LastSuccess == nil || d.LastFailure == nil || d.LastFailureCategory != "http 503" ||
-		len(d.Warnings) != 1 || !strings.Contains(d.Warnings[0], "missing") {
-		t.Fatalf("seeded refresh state or decode warning lost: %+v", d)
+		len(d.Warnings) != 0 {
+		t.Fatalf("seeded empty snapshot or refresh failure lost: %+v", d)
 	}
 }

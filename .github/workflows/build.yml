@@ -38,6 +38,9 @@ jobs:
       - name: Test
         run: go test -tags debug ./...
 
+      - name: Plugin race detector
+        run: go test -race -tags debug ./internal/plugin
+
       - name: Vet
         run: go vet ./...
 

@@ -24,11 +24,15 @@ import (
 // choices[0] (upstream serves n=1 routes).
 type StreamConverter struct {
 	sourceFormat string
+	upstreamDone bool
 	lineBuf      []byte // partial SSE line carried across Feed calls
 	done         bool   // client terminal delivered: [DONE]/usage trailer, so Feed stops the caller
 
 	started        bool // message_start / first chunk seen
 	id             string
+	routeModel     string // resolved upstream model, when the executor has a route
+	streamModel    string // first nonempty upstream model
+	modelConflict  bool   // explicit stream and resolved model disagree on DeepSeek identity
 	model          string
 	claudeEm       shared.ClaudeEventEmitter // canonical Messages frames bound to first-chunk identity
 	textOpen       bool                      // claude text content_block open
@@ -39,8 +43,9 @@ type StreamConverter struct {
 	reasoningID    string
 	reasoningSeen  bool
 	tools          map[int64]*streamTool
-	toolOrder      []int64 // upstream tool_call indices in first-arrival order
-	toolsSeen      bool    // any tool_calls entry observed (terminal-reason precedence)
+	claudeBlocks   []*claudeStreamBlock // ordered from the first tool onward
+	toolOrder      []int64              // upstream tool_call indices in first-arrival order
+	toolsSeen      bool                 // any tool_calls entry observed (terminal-reason precedence)
 	usage          *ccUsage
 	finished       bool            // finish_reason processed
 	finishCalled   bool            // Finish already ran (one-shot guard)
@@ -53,6 +58,12 @@ type StreamConverter struct {
 	respTools      *shared.ResponseTools
 }
 
+type claudeStreamBlock struct {
+	tool  *streamTool
+	index int
+	text  strings.Builder
+}
+
 // streamTool accumulates one upstream tool_calls index; args collects
 // argument fragments so the terminal response.completed output carries the
 // complete call (FR-006).
@@ -61,8 +72,8 @@ type streamTool struct {
 	id            string
 	name          string
 	args          strings.Builder
-	stopped       bool // content_block_stop emitted
-	customEmitted int  // custom_tool_call_input bytes already emitted as deltas
+	claudeOpen    bool
+	customEmitted int // custom_tool_call_input bytes already emitted as deltas
 }
 
 // NewStreamConverter returns a converter translating Chat Completions
@@ -77,6 +88,13 @@ func NewStreamConverter(sourceFormat string, tools ...*shared.ResponseTools) *St
 	if len(tools) > 0 && tools[0] != nil {
 		sc.respTools = tools[0]
 	}
+	return sc
+}
+
+// NewStreamConverterForModel supplies the model resolved for the upstream request.
+func NewStreamConverterForModel(sourceFormat, upstreamModel string, tools *shared.ResponseTools) *StreamConverter {
+	sc := NewStreamConverter(sourceFormat, tools)
+	sc.routeModel = upstreamModel
 	return sc
 }
 
@@ -181,19 +199,37 @@ func (sc *StreamConverter) ValidateTerminalTail() *errclass.Error {
 	if !sc.done {
 		return nil
 	}
-	seenDone := false
-	for _, line := range strings.Split(string(sc.lineBuf), "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if strings.TrimSpace(line) == "" {
-			continue
+	seenDone := sc.upstreamDone
+	tail := string(sc.lineBuf)
+	for {
+		line, rest, complete := strings.Cut(tail, "\n")
+		if strings.TrimSpace(line) != "" {
+			data, ok := sseData(line)
+			switch {
+			case !seenDone && ok && shared.IsSSEDone(data):
+				seenDone = true
+			case !seenDone && sc.finished && !complete && optionalDonePrefix(line):
+				// The success trailer already arrived. Validate only received bytes.
+			default:
+				return errclass.Translation("unexpected data after Chat Completions terminal")
+			}
 		}
-		data, ok := sseData(line)
-		if !ok || !shared.IsSSEDone(data) || seenDone {
-			return errclass.Translation("unexpected data after Chat Completions terminal")
+		if !complete {
+			break
 		}
-		seenDone = true
+		tail = rest
 	}
 	return nil
+}
+
+// optionalDonePrefix accepts the ambiguity of a partial data field or its
+// opening whitespace, but never whitespace within a partial marker.
+func optionalDonePrefix(line string) bool {
+	if strings.HasPrefix("data:", line) {
+		return true
+	}
+	rest, ok := strings.CutPrefix(line, "data:")
+	return ok && strings.HasPrefix("[DONE]", strings.TrimLeft(rest, " \t"))
 }
 
 // takeTail removes the final line that arrived without its trailing newline.
@@ -223,7 +259,7 @@ func (sc *StreamConverter) finishTail(line string) ([][]byte, *errclass.Error) {
 		return nil, nil
 	}
 	if shared.IsSSEDone(data) {
-		return sc.sseDoneEvents(), nil
+		return sc.handleLine(line)
 	}
 	if sc.sourceFormat == "openai" {
 		if !json.Valid([]byte(data)) {
@@ -245,9 +281,10 @@ func (sc *StreamConverter) sseDoneEvents() [][]byte {
 		return nil
 	}
 	sc.done = true
+	sc.upstreamDone = true
 	switch sc.sourceFormat {
 	case "claude":
-		events := sc.stopBlocks()
+		events := sc.stopText()
 		events = append(events, sc.claudeTerminal()...)
 		return append(events, sc.claudeEm.MessageStop())
 	case "openai-response":
@@ -468,6 +505,9 @@ func (sc *StreamConverter) claudeLine(line string) ([][]byte, *errclass.Error) {
 		return nil, nil
 	}
 	if shared.IsSSEDone(data) {
+		if !sc.finished && sc.toolsSeen {
+			return nil, sc.missingTerminal()
+		}
 		return sc.sseDoneEvents(), nil
 	}
 	chunk, eErr := sc.decodeChunk(data)
@@ -500,47 +540,74 @@ func (sc *StreamConverter) claudeLine(line string) ([][]byte, *errclass.Error) {
 		return events, nil
 	}
 	choice := chunk.Choices[0]
-	if choice.Delta.Content != "" {
-		// The text block opens lazily on first non-empty content so pure
-		// tool-call streams carry no phantom empty text block, matching
-		// non-stream chatToClaude's block shape. Every content_block_start
-		// (this reopen and a first-of-a-new-index tool_use start below)
-		// closes ALL currently-open blocks first — open text via stopText
-		// and sibling tool_use blocks ascending — mirroring responses'
-		// closeOpenBlocks discipline, because Anthropic forbids two
-		// concurrently-open blocks and legal Chat Completions interleaving
-		// would otherwise hold both open.
-		if !sc.textOpen {
-			events = append(events, sc.stopBlocks()...)
-			sc.textIndex = sc.nextIndex
-			sc.nextIndex++
-			sc.textOpen = true
-			events = append(events, sc.claudeEm.ContentBlockStart(sc.textIndex, "text", map[string]any{"text": ""}))
+	if sc.finished && (choice.Delta.Content != "" || len(choice.Delta.ToolCalls) > 0) {
+		return nil, errclass.Translation("content received after Chat Completions finish_reason")
+	}
+	if content := choice.Delta.Content; content != "" {
+		if len(sc.claudeBlocks) == 0 {
+			if !sc.textOpen {
+				sc.textIndex = sc.nextIndex
+				sc.nextIndex++
+				sc.textOpen = true
+				events = append(events, sc.claudeTextStart(sc.textIndex))
+			}
+			events = append(events, sc.claudeTextDelta(sc.textIndex, content))
+		} else {
+			last := sc.claudeBlocks[len(sc.claudeBlocks)-1]
+			if last.tool != nil {
+				last = &claudeStreamBlock{index: sc.nextIndex}
+				sc.nextIndex++
+				sc.claudeBlocks = append(sc.claudeBlocks, last)
+			}
+			last.text.WriteString(content)
 		}
-		events = append(events, sc.claudeEm.ContentBlockDelta(sc.textIndex,
-			map[string]any{"type": "text_delta", "text": choice.Delta.Content}))
 	}
 	for _, tc := range choice.Delta.ToolCalls {
-		t := sc.tools[tc.Index]
-		if t == nil {
-			events = append(events, sc.stopBlocks()...)
-			t = &streamTool{blockIndex: sc.nextIndex, id: tc.ID, name: tc.Function.Name}
+		tool := sc.tools[tc.Index]
+		if tool == nil {
+			events = append(events, sc.stopText()...)
+			tool = &streamTool{blockIndex: sc.nextIndex}
 			sc.nextIndex++
-			sc.tools[tc.Index] = t
+			sc.tools[tc.Index] = tool
 			sc.toolsSeen = true
-			sc.toolOrder = append(sc.toolOrder, tc.Index)
-			events = append(events, sc.claudeEm.ContentBlockStart(t.blockIndex, "tool_use",
-				map[string]any{"id": t.id, "name": t.name, "input": map[string]any{}}))
+			sc.claudeBlocks = append(sc.claudeBlocks, &claudeStreamBlock{tool: tool, index: tool.blockIndex})
 		}
-		if tc.Function.Arguments != "" {
-			events = append(events, sc.claudeEm.ContentBlockDelta(t.blockIndex,
-				map[string]any{"type": "input_json_delta", "partial_json": tc.Function.Arguments}))
+		name := tc.Function.Name
+		if (tc.ID != "" && tool.id != "" && tool.id != tc.ID) || (name != "" && tool.name != "" && tool.name != name) {
+			return nil, errclass.Translation("conflicting identity for Chat Completions tool index")
+		}
+		if tc.ID != "" {
+			tool.id = tc.ID
+		}
+		if name != "" {
+			tool.name = name
+		}
+		args := tc.Function.Arguments
+		tool.args.WriteString(args)
+		if tool == sc.claudeBlocks[0].tool {
+			// The first tool stays open until finish, even while other blocks
+			// accumulate. Missing metadata delays its start, including arguments.
+			if tool.claudeOpen {
+				if args != "" {
+					events = append(events, sc.claudeToolDelta(tool, args))
+				}
+			} else if tool.id != "" && tool.name != "" {
+				tool.claudeOpen = true
+				events = append(events, sc.claudeToolStart(tool))
+				if tool.args.Len() != 0 {
+					events = append(events, sc.claudeToolDelta(tool, tool.args.String()))
+				}
+			}
 		}
 	}
 	if choice.FinishReason != "" && !sc.finished {
+		blocks, err := sc.finishClaudeBlocks()
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, blocks...)
 		sc.finished = true
 		sc.heldFinish = choice.FinishReason
-		events = append(events, sc.stopBlocks()...)
 	}
 	return events, nil
 }
@@ -581,20 +648,50 @@ func (sc *StreamConverter) stopText() [][]byte {
 	return [][]byte{sc.claudeEm.ContentBlockStop(sc.textIndex)}
 }
 
-// stopBlocks closes the text block and every open tool_use block
-// exactly once; called before every content_block_start (so blocks never
-// overlap) and again (as a no-op) on finish_reason and [DONE].
-func (sc *StreamConverter) stopBlocks() [][]byte {
-	var events [][]byte
-	events = append(events, sc.stopText()...)
-	for _, idx := range sc.toolOrder {
-		t := sc.tools[idx]
-		if t != nil && !t.stopped {
-			t.stopped = true
-			events = append(events, sc.claudeEm.ContentBlockStop(t.blockIndex))
+func (sc *StreamConverter) claudeTextStart(index int) []byte {
+	return sc.claudeEm.ContentBlockStart(index, "text", map[string]any{"text": ""})
+}
+
+func (sc *StreamConverter) claudeTextDelta(index int, text string) []byte {
+	return sc.claudeEm.ContentBlockDelta(index, map[string]any{"type": "text_delta", "text": text})
+}
+
+func (sc *StreamConverter) claudeToolStart(tool *streamTool) []byte {
+	return sc.claudeEm.ContentBlockStart(tool.blockIndex, "tool_use",
+		map[string]any{"id": tool.id, "name": tool.name, "input": map[string]any{}})
+}
+
+func (sc *StreamConverter) claudeToolDelta(tool *streamTool, args string) []byte {
+	return sc.claudeEm.ContentBlockDelta(tool.blockIndex, map[string]any{"type": "input_json_delta", "partial_json": args})
+}
+
+func (sc *StreamConverter) finishClaudeBlocks() ([][]byte, *errclass.Error) {
+	ids := make(map[string]bool, len(sc.tools))
+	for _, block := range sc.claudeBlocks {
+		if tool := block.tool; tool != nil {
+			if tool.id == "" || tool.name == "" || ids[tool.id] {
+				return nil, errclass.Translation("missing or duplicate Chat Completions tool identity")
+			}
+			ids[tool.id] = true
+			if args := tool.args.String(); args != "" && !json.Valid([]byte(args)) {
+				return nil, errclass.Translation("malformed Chat Completions tool arguments")
+			}
 		}
 	}
-	return events
+	events := sc.stopText()
+	for _, block := range sc.claudeBlocks {
+		if tool := block.tool; tool == nil {
+			events = append(events, sc.claudeTextStart(block.index), sc.claudeTextDelta(block.index, block.text.String()))
+		} else if !tool.claudeOpen {
+			events = append(events, sc.claudeToolStart(tool))
+			if tool.args.Len() != 0 {
+				events = append(events, sc.claudeToolDelta(tool, tool.args.String()))
+			}
+		}
+		events = append(events, sc.claudeEm.ContentBlockStop(block.index))
+	}
+	sc.claudeBlocks = nil
+	return events, nil
 }
 
 // ---- Chat Completions -> openai-response (Responses) stream (FR-006) ----
@@ -619,6 +716,19 @@ func (sc *StreamConverter) responsesLine(line string) ([][]byte, *errclass.Error
 	if eErr != nil {
 		return nil, eErr
 	}
+	if model := strings.TrimSpace(chunk.Model); model != "" {
+		expected := sc.streamModel
+		if expected == "" {
+			sc.streamModel = model
+			expected = sc.routeModel
+		}
+		if expected != "" && isDeepSeekModel(model) != isDeepSeekModel(expected) {
+			if sc.reasoningSeen {
+				return nil, errclass.Translation("Chat Completions stream model conflicts with reasoning model")
+			}
+			sc.modelConflict = true
+		}
+	}
 	var events [][]byte
 	if sc.heldFinish != "" && !defersTerminal(chunk) {
 		// A post-finish chunk (typically the include_usage trailer)
@@ -634,7 +744,10 @@ func (sc *StreamConverter) responsesLine(line string) ([][]byte, *errclass.Error
 	if !sc.started && len(chunk.Choices) > 0 {
 		sc.started = true
 		sc.id = chunk.ID
-		sc.model = chunk.Model
+		sc.model = sc.streamModel
+		if sc.model == "" {
+			sc.model = sc.routeModel
+		}
 		// Lifecycle parity with the Responses protocol: announce the
 		// response before any deltas reference it (F18).
 		events = append(events, sc.responsesEm().Created())
@@ -643,7 +756,11 @@ func (sc *StreamConverter) responsesLine(line string) ([][]byte, *errclass.Error
 		return events, nil
 	}
 	choice := chunk.Choices[0]
-	if isDeepSeekModel(sc.model) && choice.Delta.ReasoningContent != "" {
+	reasoningModel := sc.streamModel
+	if reasoningModel == "" {
+		reasoningModel = sc.routeModel
+	}
+	if !sc.modelConflict && isDeepSeekModel(reasoningModel) && choice.Delta.ReasoningContent != "" {
 		if sc.reasoningIndex < 0 {
 			sc.reasoningIndex = sc.nextIndex
 			sc.nextIndex++
