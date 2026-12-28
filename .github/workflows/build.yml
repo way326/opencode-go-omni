@@ -14,7 +14,8 @@ env:
   PLUGIN_ID: opencode-go-omni
   ZIG_VERSION: 0.16.0
   ZIG_SHA256: 70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
-  FREEBSD_BASE_SHA256: e38b5cf756d60086a6c2f736eff19cc7685f7e2313e31d14342fc8df57200a92
+  FREEBSD_VERSION: "14.4"
+  FREEBSD_BASE_SHA256: 769f60a6eea2938ad6b7943cfbcc17dfaf7d1f7ba59a32b869a00349302df853
 
 defaults:
   run:
@@ -339,29 +340,63 @@ jobs:
       - name: Install cross-build tools
         run: |
           sudo apt-get update
-          sudo apt-get install --yes aria2 clang lld binutils
+          sudo apt-get install --yes curl clang lld binutils
 
-      - name: Download verified FreeBSD sysroot
+      - name: Restore FreeBSD base archive
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/freebsd-base.txz
+          key: freebsd-amd64-${{ env.FREEBSD_VERSION }}-${{ env.FREEBSD_BASE_SHA256 }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            freebsd-amd64-${{ env.FREEBSD_VERSION }}-${{ env.FREEBSD_BASE_SHA256 }}-
+
+      - name: Verify or download FreeBSD base archive
+        id: freebsd-base
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}"
+          verify_archive() {
+            printf '%s  %s\n' "${FREEBSD_BASE_SHA256}" "$1" | sha256sum -c -
+          }
+          if [[ -f freebsd-base.txz ]] && verify_archive freebsd-base.txz; then
+            echo "Using verified FreeBSD base archive from cache"
+            exit 0
+          fi
+
+          path="amd64/amd64/${FREEBSD_VERSION}-RELEASE/base.txz"
+          for source in \
+            https://download.freebsd.org/releases \
+            https://ftp.fau.de/freebsd/releases \
+            https://ftp.jaist.ac.jp/pub/FreeBSD/releases \
+            https://archive.freebsd.org/old-releases; do
+            echo "Downloading from ${source}"
+            if curl --fail --show-error --silent --location --proto '=https' \
+                --connect-timeout 15 --max-time 300 --speed-limit 1024 --speed-time 30 \
+                --output freebsd-base.txz.part "${source}/${path}" &&
+                verify_archive freebsd-base.txz.part; then
+              mv -f freebsd-base.txz.part freebsd-base.txz
+              echo "downloaded=true" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+            echo "::warning::FreeBSD archive download or checksum failed at ${source}"
+          done
+          echo "::error::No source supplied a verified FreeBSD base archive"
+          exit 1
+
+      # Cache entries are immutable. A fresh key lets a verified download
+      # supersede a corrupt entry without saving another copy on cache hits.
+      - name: Cache verified FreeBSD base archive
+        if: steps.freebsd-base.outputs.downloaded == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/freebsd-base.txz
+          key: freebsd-amd64-${{ env.FREEBSD_VERSION }}-${{ env.FREEBSD_BASE_SHA256 }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Extract verified FreeBSD sysroot
         run: |
           set -euo pipefail
           archive="${RUNNER_TEMP}/freebsd-base.txz"
           sysroot="${RUNNER_TEMP}/freebsd-sysroot"
-          aria2c \
-            --allow-overwrite=true \
-            --auto-file-renaming=false \
-            --check-integrity=true \
-            --checksum="sha-256=${FREEBSD_BASE_SHA256}" \
-            --connect-timeout=30 \
-            --max-tries=3 \
-            --retry-wait=5 \
-            --timeout=60 \
-            --split=8 \
-            --max-connection-per-server=8 \
-            --file-allocation=none \
-            --dir="${RUNNER_TEMP}" \
-            --out=freebsd-base.txz \
-            "https://archive.freebsd.org/old-releases/amd64/amd64/14.3-RELEASE/base.txz"
-          (cd "${RUNNER_TEMP}" && printf '%s  %s\n' "${FREEBSD_BASE_SHA256}" "freebsd-base.txz" | sha256sum -c -)
           mkdir -p "${sysroot}"
           tar -xJf "${archive}" -C "${sysroot}"
           echo "FREEBSD_SYSROOT=${sysroot}" >> "${GITHUB_ENV}"
@@ -372,7 +407,7 @@ jobs:
           go mod download
           mkdir -p dist
           CGO_ENABLED=1 GOOS=freebsd GOARCH=amd64 \
-            CC="clang --target=x86_64-unknown-freebsd14.3 --sysroot=${FREEBSD_SYSROOT}" \
+            CC="clang --target=x86_64-unknown-freebsd${FREEBSD_VERSION} --sysroot=${FREEBSD_SYSROOT}" \
             CGO_LDFLAGS="-fuse-ld=lld" \
             go build -trimpath -buildmode=c-shared -ldflags "-s -w" \
               -o "dist/${PLUGIN_ID}.so" .
