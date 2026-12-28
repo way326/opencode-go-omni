@@ -353,8 +353,8 @@ func claudeAssistantMessage(m *shared.ClaudeMessageRecord) (*ccMessage, *errclas
 // messages, reasoning.effort maps to reasoning_effort,
 // parallel_tool_calls passes through as-is (the reverse leg forwards the
 // same field), and max_output_tokens maps to max_tokens. Historical
-// reasoning items are represented as DeepSeek's reasoning_content field when
-// their text is available; encrypted-only reasoning remains omitted.
+// reasoning is replayed only for DeepSeek from this adapter's full-text
+// carrier. Foreign summaries and encrypted payloads stay opaque.
 func responsesToChat(upstreamModel string, body []byte, ts *pluginapi.ThinkingSupport, tools *shared.ResponseTools) ([]byte, *errclass.Error) {
 	var src shared.ResponsesRequest
 	if err := json.Unmarshal(body, &src); err != nil {
@@ -499,14 +499,20 @@ func responsesToChat(upstreamModel string, body []byte, ts *pluginapi.ThinkingSu
 			lastAssistantCarriesReasoning = false
 		case "reasoning":
 			if isDeepSeekModel(upstreamModel) {
+				// Filter before both pending and image-batch association.
+				text := reasoningItemText(item)
+				if text == "" {
+					pendingReasoning = ""
+					continue
+				}
 				if target, ok := imageBridge.reasoningTargets[itemIndex]; ok {
 					index := callMessageIndexes[target]
-					out.Messages[index].ReasoningContent += reasoningItemText(item)
+					out.Messages[index].ReasoningContent += text
 					if index == len(out.Messages)-1 {
 						lastAssistantCarriesReasoning = true
 					}
 				} else {
-					pendingReasoning += reasoningItemText(item)
+					pendingReasoning += text
 				}
 			}
 		case "web_search_call":
@@ -566,7 +572,14 @@ func isDeepSeekModel(model string) bool {
 	return strings.HasPrefix(model, "deepseek")
 }
 
+// This namespace identifies our full-text summaries by convention, not
+// authentication. Older generic rs_ IDs cannot distinguish foreign summaries.
+const reasoningIDPrefix = "rs_cpa_chat_"
+
 func reasoningItemText(item shared.RespItem) string {
+	if !strings.HasPrefix(item.ID, reasoningIDPrefix) {
+		return ""
+	}
 	var b strings.Builder
 	if len(item.Content) > 0 && string(item.Content) != "null" {
 		var text string
@@ -594,9 +607,9 @@ func reasoningItemText(item shared.RespItem) string {
 
 func reasoningItemID(responseID string) string {
 	if responseID == "" {
-		return "rs_reasoning"
+		responseID = "reasoning"
 	}
-	return "rs_" + responseID
+	return reasoningIDPrefix + responseID
 }
 
 // respContent normalizes a Responses content field (JSON string or typed

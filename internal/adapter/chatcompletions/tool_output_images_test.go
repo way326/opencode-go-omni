@@ -123,10 +123,11 @@ func TestResponsesToolOutputImageWaitsForTextResult(t *testing.T) {
 
 func TestResponsesToolImageReasoningMetadataDoesNotInterruptBatch(t *testing.T) {
 	reason := func(text string) any {
-		return map[string]any{"type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": text}}}
+		return map[string]any{"type": "reasoning", "id": "rs_cpa_chat_image", "summary": []any{map[string]any{"type": "summary_text", "text": text}}}
 	}
 	m := buildImageToolHistory(t, reason("before"), imageToolCall("a"), imageToolCall("b"), imageToolItem("a"),
-		reason("inside"), map[string]any{"type": "reasoning", "encrypted_content": "opaque"}, imageToolItem("b"), reason("after"))
+		reason("inside"), map[string]any{"type": "reasoning", "content": "foreign"},
+		map[string]any{"type": "reasoning", "encrypted_content": "opaque"}, imageToolItem("b"), reason("after"))
 	msgs := m["messages"].([]any)
 	roles := []string{}
 	for _, msg := range msgs {
@@ -163,7 +164,7 @@ func TestResponsesToolImageWithoutDetailAndNamespacedCall(t *testing.T) {
 }
 
 func TestResponsesToolOutputImageMultipleTurns(t *testing.T) {
-	reasoning := map[string]any{"type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": "inspect"}}}
+	reasoning := map[string]any{"type": "reasoning", "id": "rs_cpa_chat_image", "summary": []any{map[string]any{"type": "summary_text", "text": "inspect"}}}
 	user := map[string]any{"type": "message", "role": "user", "content": "continue"}
 	m := buildImageToolHistory(t, reasoning, imageToolCall("a"), imageToolItem("a"),
 		user, reasoning, imageToolCall("b"), imageToolItem("b"), imageToolCall("c"), imageToolItem("c"))

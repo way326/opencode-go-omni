@@ -130,7 +130,7 @@ func toolImgBody(t *testing.T, items []any) []byte {
 
 func toolImgImageOutput(output []any) []any {
 	return []any{
-		map[string]any{"type": "reasoning", "content": toolImgReasoning},
+		map[string]any{"type": "reasoning", "id": "rs_cpa_chat_image", "content": toolImgReasoning},
 		map[string]any{"type": "function_call", "call_id": "call_view", "name": "view_image", "arguments": `{"path":"shot.png"}`},
 		map[string]any{"type": "function_call_output", "call_id": "call_view", "output": output},
 	}
@@ -327,7 +327,7 @@ func TestExecuteToolOutputImageBridgesToChatUpstream(t *testing.T) {
 // error never echoes image data.
 func TestExecuteToolOutputImageRejectedBeforeUpstream(t *testing.T) {
 	orphan := []any{
-		map[string]any{"type": "reasoning", "content": toolImgReasoning},
+		map[string]any{"type": "reasoning", "id": "rs_cpa_chat_image", "content": toolImgReasoning},
 		map[string]any{"type": "function_call_output", "call_id": "call_orphan", "output": []any{
 			map[string]any{"type": "input_image", "image_url": toolImgDataURL, "detail": "high"},
 		}},
