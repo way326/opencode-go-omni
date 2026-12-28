@@ -271,7 +271,7 @@ func TestConvertNonStreamResponsesDeepSeekReasoning(t *testing.T) {
 		t.Fatalf("want reasoning and function_call output items: %v", output)
 	}
 	reasoning := output[0].(map[string]any)
-	if reasoning["type"] != "reasoning" || reasoning["id"] != "rs_resp_1" {
+	if reasoning["type"] != "reasoning" || reasoning["id"] != "rs_cpa_chat_resp_1" {
 		t.Fatalf("reasoning item identity/type wrong: %v", reasoning)
 	}
 	summary := reasoning["summary"].([]any)

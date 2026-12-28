@@ -1188,7 +1188,7 @@ func TestStreamResponsesDeepSeekReasoningAndToolCall(t *testing.T) {
 			announced = append(announced, item["type"].(string))
 		case "response.reasoning_summary_text.delta":
 			seenReasoningDelta += ev.Data["delta"].(string)
-			if ev.Data["item_id"] != "rs_resp_ds" || ev.Data["output_index"] != float64(0) {
+			if ev.Data["item_id"] != "rs_cpa_chat_resp_ds" || ev.Data["output_index"] != float64(0) {
 				t.Fatalf("reasoning delta identity/index wrong: %v", ev)
 			}
 		case "response.reasoning_summary_text.done":
@@ -1226,6 +1226,19 @@ func TestStreamResponsesDeepSeekReasoningAndToolCall(t *testing.T) {
 	call := output[2].(map[string]any)
 	if call["type"] != "function_call" || call["call_id"] != "call_weather" || call["arguments"] != "{}" {
 		t.Fatalf("completed tool call wrong: %v", call)
+	}
+	history, err := json.Marshal(map[string]any{"input": output})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay, replayErr := BuildRequest("deepseek-v4.1-flash", "openai-response", history, nil)
+	msgs := decodeOut(t, replay, replayErr)["messages"].([]any)
+	if len(msgs) != 1 {
+		t.Fatal("streamed assistant turn split during replay")
+	}
+	asst := msgs[0].(map[string]any)
+	if asst["reasoning_content"] != seenReasoningDelta || asst["tool_calls"].([]any)[0].(map[string]any)["id"] != "call_weather" {
+		t.Fatal("streamed reasoning or tool association lost during replay")
 	}
 	usage := completed["usage"].(map[string]any)
 	if usage["output_tokens_details"].(map[string]any)["reasoning_tokens"] != float64(3) {

@@ -588,8 +588,8 @@ func TestResponsesWebSearchHistoryBecomesAssistantContext(t *testing.T) {
 }
 func TestResponsesReasoningContentRoundTripsOnlyForDeepSeek(t *testing.T) {
 	body := `{"input":[
-		{"type":"reasoning","content":[{"type":"reasoning_text","text":"先查天气。"}]},
-		{"type":"reasoning","summary":[{"type":"summary_text","text":"再整理结果。"}]},
+		{"type":"reasoning","id":"rs_cpa_chat_content","content":[{"type":"reasoning_text","text":"先查天气。"}]},
+		{"type":"reasoning","id":"rs_cpa_chat_test","summary":[{"type":"summary_text","text":"再整理结果。"}]},
 		{"type":"function_call","call_id":"call_weather","name":"weather","arguments":"{\"city\":\"上海\"}"},
 		{"type":"function_call","call_id":"call_time","name":"time","arguments":"{}"},
 		{"type":"function_call_output","call_id":"call_weather","output":"晴"},
@@ -638,7 +638,7 @@ func TestResponsesEncryptedReasoningIsNotForwardedAsPlainText(t *testing.T) {
 
 func TestResponsesReasoningMessageAndToolCallRecombine(t *testing.T) {
 	body := `{"input":[
-		{"type":"reasoning","summary":[{"type":"summary_text","text":"先判断，再调用工具。"}]},
+		{"type":"reasoning","id":"rs_cpa_chat_test","summary":[{"type":"summary_text","text":"先判断，再调用工具。"}]},
 		{"type":"message","role":"assistant","content":[{"type":"output_text","text":"正在查询。"}]},
 		{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{}"},
 		{"type":"function_call_output","call_id":"call_1","output":"结果"}

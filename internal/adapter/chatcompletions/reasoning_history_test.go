@@ -43,7 +43,7 @@ func rawText(raw json.RawMessage) string {
 func TestResponsesReasoningHistoryKeepsContentDefined(t *testing.T) {
 	body := `{"input":[
 		{"type":"message","role":"user","content":"hi"},
-		{"type":"reasoning","summary":[{"type":"summary_text","text":"think"}]}
+		{"type":"reasoning","id":"rs_cpa_chat_test","summary":[{"type":"summary_text","text":"think"}]}
 	]}`
 	out, eErr := BuildRequest("deepseek-v4.1-flash", "openai-response", []byte(body), nil)
 	if eErr != nil {
@@ -72,10 +72,10 @@ func TestResponsesReasoningHistoryKeepsContentDefined(t *testing.T) {
 func TestResponsesReasoningKeepsPerTurnBoundaries(t *testing.T) {
 	body := `{"input":[
 		{"type":"message","role":"user","content":"check"},
-		{"type":"reasoning","summary":[{"type":"summary_text","text":"first"}]},
+		{"type":"reasoning","id":"rs_cpa_chat_test","summary":[{"type":"summary_text","text":"first"}]},
 		{"type":"function_call","call_id":"c1","name":"f","arguments":"{}"},
 		{"type":"function_call_output","call_id":"c1","output":"r"},
-		{"type":"reasoning","summary":[{"type":"summary_text","text":"tail"}]}
+		{"type":"reasoning","id":"rs_cpa_chat_test","summary":[{"type":"summary_text","text":"tail"}]}
 	]}`
 	out, eErr := BuildRequest("deepseek-v4.1-flash", "openai-response", []byte(body), nil)
 	if eErr != nil {
@@ -108,7 +108,7 @@ func TestResponsesReasoningKeepsPerTurnBoundaries(t *testing.T) {
 // message that satisfies the same content-or-tool_calls rule.
 func TestResponsesNullContentAssistantKeepsReasoning(t *testing.T) {
 	body := `{"input":[
-		{"type":"reasoning","summary":[{"type":"summary_text","text":"think"}]},
+		{"type":"reasoning","id":"rs_cpa_chat_test","summary":[{"type":"summary_text","text":"think"}]},
 		{"type":"message","role":"assistant","content":null},
 		{"type":"message","role":"user","content":"next"}
 	]}`
@@ -138,7 +138,7 @@ func TestResponsesNullContentAssistantKeepsReasoning(t *testing.T) {
 // receives no reasoning_content at all.
 func TestResponsesReasoningToolCallKeepsNullContent(t *testing.T) {
 	body := `{"input":[
-		{"type":"reasoning","summary":[{"type":"summary_text","text":"think"}]},
+		{"type":"reasoning","id":"rs_cpa_chat_test","summary":[{"type":"summary_text","text":"think"}]},
 		{"type":"function_call","call_id":"c1","name":"f","arguments":"{}"}
 	]}`
 	out, eErr := BuildRequest("deepseek-v4.1-flash", "openai-response", []byte(body), nil)
@@ -230,7 +230,7 @@ func TestDeepSeekToolReasoningFallbackScope(t *testing.T) {
 
 func TestDeepSeekToolReasoningPreservesExistingText(t *testing.T) {
 	body := `{"input":[
-		{"type":"reasoning","summary":[{"type":"summary_text","text":"think"}]},
+		{"type":"reasoning","id":"rs_cpa_chat_test","summary":[{"type":"summary_text","text":"think"}]},
 		{"type":"function_call","call_id":"c1","name":"f","arguments":"{}"}
 	],"tools":[{"type":"function","name":"f","parameters":{"type":"object"}}]}`
 	out, eErr := BuildRequest("deepseek-v4.1-flash", "openai-response", []byte(body), nil)
@@ -258,5 +258,55 @@ func TestDeepSeekEncryptedReasoningWithToolCallUsesFallback(t *testing.T) {
 	}
 	if got := rawText(msgs[0]["reasoning_content"]); got != `"[reasoning unavailable]"` {
 		t.Fatalf("encrypted-only reasoning fallback = %s: %s", got, out)
+	}
+}
+
+func TestDeepSeekRejectsForeignReasoning(t *testing.T) {
+	for name, item := range map[string]string{
+		"unmarked summary":    `{"type":"reasoning","summary":[{"type":"summary_text","text":"foreign"}]}`,
+		"unmarked content":    `{"type":"reasoning","content":[{"type":"reasoning_text","text":"foreign"}]}`,
+		"generic response ID": `{"type":"reasoning","id":"rs_resp_old","summary":[{"type":"summary_text","text":"foreign"}]}`,
+		"other provider":      `{"type":"reasoning","id":"rs_other","content":"foreign"}`,
+		"encrypted only":      `{"type":"reasoning","id":"rs_cpa_chat_opaque","encrypted_content":"opaque"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := `{"input":[
+				{"type":"reasoning","id":"rs_cpa_chat_previous","summary":[{"type":"summary_text","text":"pending"}]},
+				` + item + `,
+				{"type":"function_call","call_id":"a","name":"f","arguments":"{}"},
+				{"type":"function_call_output","call_id":"a","output":"ok"},
+				{"type":"reasoning","id":"rs_cpa_chat_next","summary":[{"type":"summary_text","text":"next"}]},
+				{"type":"function_call","call_id":"b","name":"f","arguments":"{}"}
+			],"tools":[{"type":"function","name":"f","parameters":{"type":"object"}}]}`
+			out, err := BuildRequest("deepseek-v4.1-flash", "openai-response", []byte(body), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msgs := assistantHistoryMessages(t, out)
+			if len(msgs) != 2 || rawText(msgs[0]["reasoning_content"]) != `"[reasoning unavailable]"` ||
+				rawText(msgs[1]["reasoning_content"]) != `"next"` {
+				t.Fatal("unexpected reasoning across tool turns")
+			}
+		})
+	}
+}
+
+func TestDeepSeekReasoningOnlyStopsAtUserTurn(t *testing.T) {
+	body := `{"input":[
+		{"type":"reasoning","id":"rs_cpa_chat_only","summary":[{"type":"summary_text","text":"first"}]},
+		{"type":"message","role":"user","content":"next"},
+		{"type":"reasoning","id":"rs_codex","summary":[{"type":"summary_text","text":"foreign"}],"encrypted_content":"opaque"},
+		{"type":"message","role":"assistant","content":"answer"}
+	]}`
+	out, err := BuildRequest("deepseek-v4.1-flash", "openai-response", []byte(body), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := assistantHistoryMessages(t, out)
+	if len(msgs) != 2 || rawText(msgs[0]["content"]) != `""` || rawText(msgs[0]["reasoning_content"]) != `"first"` {
+		t.Fatal("reasoning-only turn was not preserved separately")
+	}
+	if rawText(msgs[1]["content"]) != `"answer"` || msgs[1]["reasoning_content"] != nil {
+		t.Fatal("ordinary assistant reply inherited unrelated reasoning")
 	}
 }
