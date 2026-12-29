@@ -1,5 +1,23 @@
 # Release Notes
 
+## 0.2.7 - 2026-12-29
+
+### 中文更新日志
+
+- 修复流式协议转换。允许合法的 `[DONE]` 分片并继续检测尾部错误，避免将提前关闭的 Messages 流标记为成功，按顺序输出 Claude 并行工具块。
+- 修复 DeepSeek 推理归属、同一推理项的双字段重复，以及历史推理回放。历史回放只使用适配器明确标记的内容。
+- 区分无效模型目录与合法空目录，将独立的输入 Token 上限传递至模型注册，并隔离各管理器的刷新重试策略。
+- 减少调试日志收集的数据，限制日志保留量，增加关停排空诊断。
+- 防止并发保存和额度刷新时，旧请求覆盖最新设置或更新错误的额度卡片。
+
+### Fixes
+
+- Accept split SSE `[DONE]` markers, detect errors after a terminal marker, reject premature Messages stream EOF, and serialize translated Claude tool blocks for parallel calls.
+- Preserve DeepSeek reasoning ownership, deduplicate two fields for the same reasoning item, and replay only adapter-marked reasoning history.
+- Distinguish malformed catalogs from valid empty catalogs, propagate independent input token limits, and isolate refresh retry policies per manager.
+- Minimize debug log data, bound log retention, and expose shutdown drain diagnostics.
+- Prevent stale settings and quota requests from overwriting current UI state.
+
 ## 0.2.6 - 2026-12-27
 
 ### 中文更新日志

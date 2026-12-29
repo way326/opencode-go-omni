@@ -10,7 +10,7 @@ OpenCode Go Omni 是面向 [CLIProxyAPI（CPA）](https://github.com/router-for-
 - Anthropic Messages
 - Google Gemini GenerateContent
 
-**源码版本：`0.2.6`。** 请按操作系统和架构下载对应的 Release 压缩包。
+**源码版本：`0.2.7`。** 请按操作系统和架构下载对应的 Release 压缩包。
 
 > 不要同时启用本插件和原版 `opencode-go-cliproxyapi` 插件。两者注册相同的 `opencode-go` 提供方。
 
@@ -39,7 +39,7 @@ OpenCode Go Omni 是面向 [CLIProxyAPI（CPA）](https://github.com/router-for-
 
 ### 手动安装
 
-1. `0.2.6` 发布后，从 [v0.2.6 Release](https://github.com/way326/opencode-go-omni/releases/tag/v0.2.6) 下载与系统和 CPU 架构匹配的压缩包。发布前，请按[构建与验证](#构建与验证)从 `0.2.6` 源码构建插件。
+1. 从 [v0.2.7 Release](https://github.com/way326/opencode-go-omni/releases/tag/v0.2.7) 下载与系统和 CPU 架构匹配的压缩包，也可按[构建与验证](#构建与验证)从源码构建插件。
 2. 解压共享库，并放入 CPA 配置的插件目录。常见文件名为 Windows 的 `opencode-go-omni.dll`、Linux 的 `opencode-go-omni.so`、macOS 的 `opencode-go-omni.dylib`。
 3. 将下方配置合并到 CPA 的 `config.yaml`，并确认插件已启用。
 4. 保持原版 `opencode-go-cliproxyapi` 插件禁用。请按当前 CPA 安装方式加载或刷新插件。
