@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -42,9 +43,12 @@ type executorRequest struct {
 	HostCallbackID string `json:"host_callback_id,omitempty"`
 }
 
+var executionSequence atomic.Uint64
+
 // resolvedExecution carries everything both execution paths need after
 // model/key resolution succeeded.
 type resolvedExecution struct {
+	operation   uint64
 	cfg         config.Config
 	rec         catalog.ModelRecord
 	key         string
@@ -140,6 +144,9 @@ func executionStreamConverter(res *resolvedExecution, format string) streamConve
 	if format == "gemini" {
 		return newGeminiClientStreamConverter(res.rec.Protocol, res.model, res.original, res.upstream)
 	}
+	if res.rec.Protocol == catalog.RouteChatCompletions {
+		return chatcompletions.NewStreamConverterForModel(format, res.rec.UpstreamID, &res.tools)
+	}
 	return newStreamConverter(res.rec.Protocol, format, &res.tools)
 }
 
@@ -150,17 +157,15 @@ func (m *Manager) resolveExecution(req executorRequest) (*resolvedExecution, []b
 	if req.AuthProvider != ProviderID {
 		return nil, classEnvelope(&errclass.Error{Class: errclass.ClassAuth, Message: "selected auth provider is not opencode-go"})
 	}
-	binding, source, keyErr := m.selectedCredential(req)
+	binding, _, keyErr := m.selectedCredential(req)
 	if keyErr != nil {
 		message := keyErr.Error()
 		if errors.Is(keyErr, errSelectedCredentialNoAPIKey) {
 			message = "selected auth has no api key"
 		}
-		debugTrace("executor auth model=%s auth_id=%s provider=%s key_source=%s key_error=%v", req.Model, req.AuthID, req.AuthProvider, source, keyErr)
 		return nil, classEnvelope(&errclass.Error{Class: errclass.ClassAuth, Message: message})
 	}
 	cfg, mgr := binding.cfg, binding.mgr
-	debugTrace("executor auth model=%s auth_id=%s provider=%s key_source=%s attr_count=%d storage_json_bytes=%d", req.Model, req.AuthID, req.AuthProvider, source, len(req.AuthAttributes), len(req.StorageJSON))
 	var rec catalog.ModelRecord
 	var found bool
 	if mgr != nil && req.Model != "" {
@@ -173,7 +178,7 @@ func (m *Manager) resolveExecution(req executorRequest) (*resolvedExecution, []b
 			StatusCode: http.StatusNotFound,
 		})
 	}
-	return &resolvedExecution{cfg: cfg, rec: rec, key: binding.key, tools: *shared.NewResponseTools(), clientModel: req.Model, callbackID: req.HostCallbackID}, nil
+	return &resolvedExecution{operation: executionSequence.Add(1), cfg: cfg, rec: rec, key: binding.key, tools: *shared.NewResponseTools(), clientModel: req.Model, callbackID: req.HostCallbackID}, nil
 }
 
 // handleExecute implements executor.execute (non-stream). Stream-flagged
@@ -183,7 +188,6 @@ func (m *Manager) handleExecute(request []byte) ([]byte, error) {
 	if err := json.Unmarshal(request, &req); err != nil {
 		return ErrEnvelope("invalid_request", "malformed executor request body"), nil
 	}
-	debugTrace("executor invoked model=%s source_format=%s stream=%t original_body_%s payload_%s", req.Model, req.SourceFormat, req.Stream, debugBodyMeta(req.OriginalRequest), debugBodyMeta(req.Payload))
 	if req.Stream {
 		return m.executeStream(req)
 	}
@@ -195,7 +199,6 @@ func (m *Manager) handleExecute(request []byte) ([]byte, error) {
 	if eErr != nil {
 		return classEnvelope(eErr), nil
 	}
-	debugTrace("executor session mode=%s source_format=%s x_opencode_session=%s fallback=%t", "non-stream", req.SourceFormat, sessionID, sessionID == emptyOpenCodeSessionID)
 	upstreamBody, eErr := prepareUpstreamRequest(res, req)
 	if eErr != nil {
 		return classEnvelope(eErr), nil
@@ -205,8 +208,7 @@ func (m *Manager) handleExecute(request []byte) ([]byte, error) {
 	if eErr != nil {
 		return classEnvelope(eErr), nil
 	}
-	debugTrace("executor resolved public_model=%s upstream_model=%s route=%s url=%s key_count=%d", req.Model, res.rec.UpstreamID, res.rec.Protocol, url, len(res.cfg.APIKeys))
-	debugTrace("executor sending non-stream url=%s body_len=%d", url, len(upstreamBody))
+	debugTrace("executor op=%d phase=send mode=non-stream route=%s bytes=%d", res.operation, res.rec.Protocol, len(upstreamBody))
 	ctx, cancel := context.WithTimeout(context.Background(), res.cfg.RequestTimeout)
 	defer cancel()
 	resp, err := m.bridge.DoWithCallback(ctx, pluginapi.HTTPRequest{
@@ -216,10 +218,10 @@ func (m *Manager) handleExecute(request []byte) ([]byte, error) {
 		Body:    upstreamBody,
 	}, res.callbackID)
 	if err != nil {
-		debugTrace("executor non-stream network error: %v", err)
+		debugTrace("executor op=%d phase=receive mode=non-stream failed=true", res.operation)
 		return classEnvelope(errclass.FromNetwork(err)), nil
 	}
-	debugTrace("executor received non-stream status=%d body_len=%d", resp.StatusCode, len(resp.Body))
+	debugTrace("executor op=%d phase=receive mode=non-stream status=%d bytes=%d", res.operation, resp.StatusCode, len(resp.Body))
 	if resp.StatusCode >= 400 {
 		return classEnvelope(shared.UpstreamStatusError(resp.StatusCode, resp.Body)), nil
 	}
@@ -532,7 +534,6 @@ func (m *Manager) handleExecuteStream(request []byte) ([]byte, error) {
 	if err := json.Unmarshal(request, &req); err != nil {
 		return ErrEnvelope("invalid_request", "malformed executor request body"), nil
 	}
-	debugTrace("executor stream invoked model=%s source_format=%s stream=%t original_body_%s payload_%s", req.Model, req.SourceFormat, req.Stream, debugBodyMeta(req.OriginalRequest), debugBodyMeta(req.Payload))
 	return m.executeStream(req)
 }
 
@@ -551,7 +552,6 @@ func (m *Manager) executeStream(req executorRequest) ([]byte, error) {
 	if eErr != nil {
 		return classEnvelope(eErr), nil
 	}
-	debugTrace("executor session mode=%s source_format=%s x_opencode_session=%s fallback=%t", "stream", req.SourceFormat, sessionID, sessionID == emptyOpenCodeSessionID)
 	upstreamBody, eErr := prepareUpstreamRequest(res, req)
 	if eErr != nil {
 		return classEnvelope(eErr), nil
@@ -561,7 +561,7 @@ func (m *Manager) executeStream(req executorRequest) ([]byte, error) {
 	if eErr != nil {
 		return classEnvelope(eErr), nil
 	}
-	debugTrace("executor sending stream url=%s body_len=%d", url, len(upstreamBody))
+	debugTrace("executor op=%d phase=send mode=stream route=%s bytes=%d", res.operation, res.rec.Protocol, len(upstreamBody))
 	ctx, cancel := context.WithTimeout(context.Background(), res.cfg.RequestTimeout)
 	defer cancel()
 	st, _, id, err := m.bridge.DoStreamWithCallback(ctx, pluginapi.HTTPRequest{
@@ -570,14 +570,14 @@ func (m *Manager) executeStream(req executorRequest) ([]byte, error) {
 		Headers: upstreamAuthHeaders(res.rec.Protocol, res.key, sessionID),
 		Body:    upstreamBody,
 	}, res.callbackID)
-	debugTrace("executor stream DoStream status=%d upstreamID=%s err=%v", st, id, err)
+	debugTrace("executor op=%d phase=open status=%d failed=%t", res.operation, st, err != nil)
 	if err != nil {
 		return classEnvelope(errclass.FromNetwork(err)), nil
 	}
 	if st >= 400 {
 		var body []byte
 		if id != "" {
-			lifecycle := newStreamLifecycle(m.bridge, "", id, res.cfg.RequestTimeout)
+			lifecycle := newStreamLifecycle(m.bridge, "", id, res.cfg.RequestTimeout, res.operation)
 			for int64(len(body)) < res.cfg.MaxResponseBytes {
 				chunk, readError, closed, readErr := m.bridge.StreamRead(id)
 				remaining := res.cfg.MaxResponseBytes - int64(len(body))
@@ -612,9 +612,9 @@ func (m *Manager) pumpStream(downID, upstreamID string, res *resolvedExecution, 
 }
 
 func (m *Manager) pumpStreamWithConverter(downID, upstreamID string, res *resolvedExecution, sourceFormat string, deferTerminal bool, conv streamConverter) {
-	lifecycle := newStreamLifecycle(m.bridge, downID, upstreamID, res.cfg.RequestTimeout)
+	lifecycle := newStreamLifecycle(m.bridge, downID, upstreamID, res.cfg.RequestTimeout, res.operation)
 	defer lifecycle.finish("", "cleanup")
-	debugTrace("executor stream pump start down_id=%q upstream_id=%q timeout_ms=%d", downID, upstreamID, res.cfg.RequestTimeout.Milliseconds())
+	debugTrace("executor op=%d phase=pump timeout_ms=%d", res.operation, res.cfg.RequestTimeout.Milliseconds())
 
 	var terminal responsesTerminalBuffer
 	emit := func(events [][]byte) error {
@@ -646,7 +646,7 @@ func (m *Manager) pumpStreamWithConverter(downID, upstreamID string, res *resolv
 	)
 	for {
 		payload, readErrMsg, closed, err := m.bridge.StreamRead(upstreamID)
-		debugTrace("executor stream read down_id=%q upstream_id=%q chunk_len=%d closed=%t readErrMsg=%q err=%v", downID, upstreamID, len(payload), closed, readErrMsg, err)
+		debugTrace("executor op=%d phase=read bytes=%d closed=%t failed=%t", res.operation, len(payload), closed, readErrMsg != "" || err != nil)
 		upstreamClosed = closed
 		if lifecycle.ended() {
 			return
@@ -678,7 +678,7 @@ func (m *Manager) pumpStreamWithConverter(downID, upstreamID string, res *resolv
 			break
 		}
 	}
-	debugTrace("executor stream loop end down_id=%q upstream_id=%q convDone=%t upstreamClosed=%t", downID, upstreamID, convDone, upstreamClosed)
+	debugTrace("executor op=%d phase=finish_read converter_done=%t upstream_closed=%t", res.operation, convDone, upstreamClosed)
 	// Feed stops at a complete client terminal. Reject any invalid suffix
 	// already received in that same upstream payload before exposing success.
 	// Do not read again: a legal finish+usage may leave upstream open forever.

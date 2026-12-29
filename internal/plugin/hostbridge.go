@@ -81,6 +81,12 @@ func (g *flightGroup) idleChannel() <-chan struct{} {
 	return g.idle
 }
 
+func (g *flightGroup) active() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.count
+}
+
 func (g *flightGroup) Wait() { <-g.idleChannel() }
 
 // NewHostBridge wraps the injected raw host caller so the bridge satisfies

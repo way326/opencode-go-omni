@@ -16,7 +16,6 @@ var _ pluginapi.AuthProvider = authProvider{}
 func (authProvider) Identifier() string { return ProviderID }
 
 func (authProvider) ParseAuth(_ context.Context, req pluginapi.AuthParseRequest) (pluginapi.AuthParseResponse, error) {
-	debugTrace("auth parse request provider=%s file=%s raw_bytes=%d", req.Provider, req.FileName, len(req.RawJSON))
 	var raw struct {
 		Type     string          `json:"type"`
 		Provider string          `json:"provider"`
@@ -57,7 +56,6 @@ func (authProvider) ParseAuth(_ context.Context, req pluginapi.AuthParseRequest)
 		}
 		attributes = map[string]string{"api_key": apiKey}
 	}
-	debugTrace("auth parse handled provider=%s file=%s id=%s credential_ref_present=%t credential_ref_bytes=%d", req.Provider, req.FileName, raw.ID, isCanonicalCredentialID(raw.ID), len(raw.ID))
 	return pluginapi.AuthParseResponse{Handled: true, Auth: pluginapi.AuthData{
 		Provider: ProviderID, ID: raw.ID, FileName: req.FileName, Label: raw.Label, StorageJSON: req.RawJSON,
 		Attributes: attributes,
@@ -73,7 +71,6 @@ func (authProvider) PollLogin(context.Context, pluginapi.AuthLoginPollRequest) (
 }
 
 func (authProvider) RefreshAuth(_ context.Context, req pluginapi.AuthRefreshRequest) (pluginapi.AuthRefreshResponse, error) {
-	debugTrace("auth refresh request provider=%s id=%s storage_json_bytes=%d attr_names=%v metadata_names=%v", req.AuthProvider, req.AuthID, len(req.StorageJSON), mapKeys(req.Attributes), mapKeys(req.Metadata))
 	return pluginapi.AuthRefreshResponse{Auth: pluginapi.AuthData{Provider: req.AuthProvider, ID: req.AuthID, StorageJSON: req.StorageJSON, Metadata: req.Metadata, Attributes: req.Attributes}}, nil
 }
 

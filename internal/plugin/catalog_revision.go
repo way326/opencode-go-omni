@@ -35,6 +35,7 @@ func publishedModelInfos(records []catalog.ModelRecord) []pluginapi.ModelInfo {
 			OwnedBy:                   ProviderID,
 			DisplayName:               rec.DisplayName,
 			ContextLength:             rec.ContextLimit,
+			InputTokenLimit:           rec.InputLimit,
 			MaxCompletionTokens:       rec.OutputLimit,
 			SupportedInputModalities:  rec.InputModes,
 			SupportedOutputModalities: rec.OutputModes,
@@ -73,6 +74,7 @@ func catalogRevision(models []pluginapi.ModelInfo) (string, error) {
 			ID:                        model.ID,
 			DisplayName:               model.DisplayName,
 			ContextLength:             model.ContextLength,
+			InputTokenLimit:           model.InputTokenLimit,
 			MaxCompletionTokens:       model.MaxCompletionTokens,
 			SupportedInputModalities:  canonicalStringSet(model.SupportedInputModalities),
 			SupportedOutputModalities: canonicalStringSet(model.SupportedOutputModalities),
@@ -96,6 +98,7 @@ type catalogRevisionModel struct {
 	ID                        string                   `json:"id"`
 	DisplayName               string                   `json:"display_name"`
 	ContextLength             int64                    `json:"context_length"`
+	InputTokenLimit           int64                    `json:"input_token_limit,omitempty"`
 	MaxCompletionTokens       int64                    `json:"max_completion_tokens"`
 	SupportedInputModalities  []string                 `json:"supported_input_modalities"`
 	SupportedOutputModalities []string                 `json:"supported_output_modalities"`

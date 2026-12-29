@@ -19,6 +19,8 @@ func TestExecutorEOFDeferredTerminal(t *testing.T) {
 	}{
 		{name: "codex success", codex: true},
 		{name: "codex optional DONE", codex: true, suffix: "data: [DONE]\n\n"},
+		{name: "codex partial optional DONE", codex: true, suffix: "data: [DO"},
+		{name: "codex rejects second partial DONE", codex: true, suffix: "data: [DONE]\r\n\r\ndata: [DO", fail: true},
 		{name: "ordinary client unchanged"},
 		{name: "codex rejects trailing error", codex: true, suffix: "data: {\"error\":\"late failure\"}\n\n", fail: true},
 		{name: "codex rejects duplicate usage", codex: true, suffix: chatStreamUsageChunk("eof1", "glm-5.3", 9, 9), fail: true},
@@ -42,6 +44,9 @@ func TestExecutorEOFDeferredTerminal(t *testing.T) {
 			}
 			if !m.bridge.WaitForInFlight(5 * time.Second) {
 				t.Fatal("stream did not drain")
+			}
+			if count := len(f.callsOf(pluginabi.MethodHostHTTPStreamRead)); count != len(frames) {
+				t.Fatalf("reads=%d, want %d without a terminal tail read", count, len(frames))
 			}
 			down := downstreamClosePayloads(t, f)
 			if len(down) != 1 || upstreamCloseCount(f) != 1 {
@@ -201,5 +206,30 @@ func TestExecutorEOFLengthKeepsIncompleteTerminal(t *testing.T) {
 	in, out, count := responsesTerminalUsage(t, emittedStreamBlob(t, f))
 	if in != 11 || out != 7 || count != 1 {
 		t.Fatalf("incomplete terminal usage=%d/%d count=%d", in, out, count)
+	}
+}
+
+func TestMessagesToChatTruncationClosesWithoutUpstreamReplay(t *testing.T) {
+	m, f := newStreamManager(t, streamScript{upstreamID: "synthetic-upstream", frames: []string{
+		"event: message_start\ndata: {\"message\":{\"id\":\"r\",\"model\":\"minimax-m3\"}}\n\n",
+		"event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}\n\n",
+	}})
+	response := mustHandle(t, m, pluginabi.MethodExecutorExecuteStream,
+		execStreamReqBody("opencode-go/minimax-m3", "openai", []byte(ccRequestBody), "synthetic-downstream"))
+	if env := decodeEnv(t, response); !env.OK {
+		t.Fatalf("stream start: %+v", env.Error)
+	}
+	if !m.bridge.WaitForInFlight(5 * time.Second) {
+		t.Fatal("stream did not drain")
+	}
+	if got := len(f.callsOf(pluginabi.MethodHostHTTPDoStream)); got != 1 {
+		t.Fatalf("upstream calls=%d", got)
+	}
+	if got := len(f.callsOf(pluginabi.MethodHostStreamEmit)); got != 2 {
+		t.Fatalf("role and partial-content events=%d", got)
+	}
+	down := downstreamClosePayloads(t, f)
+	if len(down) != 1 || !strings.Contains(down[0]["error"].(string), "truncated upstream stream") {
+		t.Fatalf("downstream close=%+v", down)
 	}
 }

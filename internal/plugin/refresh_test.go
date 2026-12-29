@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
@@ -176,10 +177,6 @@ func TestRefreshDoesNotTryAnotherKeyAfterNonAuthenticationFailure(t *testing.T) 
 }
 
 func TestFailedInitialRefreshSchedulesEarlyRetryAndRestoresNormalInterval(t *testing.T) {
-	oldInitial, oldMax := catalogRetryInitialDelay, catalogRetryMaxDelay
-	catalogRetryInitialDelay, catalogRetryMaxDelay = 5*time.Millisecond, 20*time.Millisecond
-	defer func() { catalogRetryInitialDelay, catalogRetryMaxDelay = oldInitial, oldMax }()
-
 	const yaml = "api-keys:\n  - value: sk-refresh-retry-success\n" +
 		"catalog-url: https://catalog.test/models\n"
 	cfg, err := config.Load([]byte(yaml))
@@ -189,6 +186,7 @@ func TestFailedInitialRefreshSchedulesEarlyRetryAndRestoresNormalInterval(t *tes
 	rec := &authRecorder{}
 	bridge := NewHostBridge(rec.call)
 	m := NewManager(bridge)
+	m.retryInitial, m.retryMax = 5*time.Millisecond, 20*time.Millisecond
 	mgr := catalog.New(cfg, bridge)
 	stop, done := make(chan struct{}), make(chan struct{})
 	m.startRefreshLoop(cfg, mgr, time.Hour, stop, done, true)
@@ -207,10 +205,6 @@ func TestFailedInitialRefreshSchedulesEarlyRetryAndRestoresNormalInterval(t *tes
 }
 
 func TestBackgroundRefreshFailureRetriesBeforeNormalInterval(t *testing.T) {
-	oldInitial, oldMax := catalogRetryInitialDelay, catalogRetryMaxDelay
-	catalogRetryInitialDelay, catalogRetryMaxDelay = 5*time.Millisecond, 20*time.Millisecond
-	defer func() { catalogRetryInitialDelay, catalogRetryMaxDelay = oldInitial, oldMax }()
-
 	const yaml = "api-keys:\n  - value: sk-refresh-retry-after-tick\n" +
 		"catalog-url: https://catalog.test/models\n"
 	cfg, err := config.Load([]byte(yaml))
@@ -220,6 +214,7 @@ func TestBackgroundRefreshFailureRetriesBeforeNormalInterval(t *testing.T) {
 	rec := &authRecorder{statusCodes: []int{http.StatusServiceUnavailable, 0}}
 	bridge := NewHostBridge(rec.call)
 	m := NewManager(bridge)
+	m.retryInitial, m.retryMax = 5*time.Millisecond, 20*time.Millisecond
 	mgr := catalog.New(cfg, bridge)
 	stop, done := make(chan struct{}), make(chan struct{})
 	m.startRefreshLoop(cfg, mgr, time.Second, stop, done, false)
@@ -240,9 +235,8 @@ func TestBackgroundRefreshFailureRetriesBeforeNormalInterval(t *testing.T) {
 }
 
 func TestNextCatalogRetryDelayUsesExponentialBackoffAndCap(t *testing.T) {
-	oldInitial, oldMax := catalogRetryInitialDelay, catalogRetryMaxDelay
-	catalogRetryInitialDelay, catalogRetryMaxDelay = 5*time.Second, 30*time.Second
-	defer func() { catalogRetryInitialDelay, catalogRetryMaxDelay = oldInitial, oldMax }()
+	m := NewManager(nil)
+	m.retryMax = 30 * time.Second
 
 	for _, tt := range []struct {
 		current time.Duration
@@ -254,7 +248,7 @@ func TestNextCatalogRetryDelayUsesExponentialBackoffAndCap(t *testing.T) {
 		{current: 20 * time.Second, want: 30 * time.Second},
 		{current: 30 * time.Second, want: 30 * time.Second},
 	} {
-		if got := nextCatalogRetryDelay(tt.current); got != tt.want {
+		if got := m.nextCatalogRetryDelay(tt.current); got != tt.want {
 			t.Errorf("nextCatalogRetryDelay(%s) = %s, want %s", tt.current, got, tt.want)
 		}
 	}
@@ -298,4 +292,34 @@ func TestRefreshUnsupportedLogQuotesNewlineIDs(t *testing.T) {
 	if want := fmt.Sprintf("%q: ", evilID); !strings.Contains(modelsField, want) {
 		t.Fatalf("models field must quote the upstream ID; got %q, want prefix %q", modelsField, want)
 	}
+}
+
+func TestCatalogRetryPolicyIsIndependentAcrossManagers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg, err := config.Load([]byte(testValidYAML))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var recorders []*authRecorder
+		for _, delay := range []time.Duration{time.Second, 5 * time.Second} {
+			recorder := &authRecorder{}
+			recorders = append(recorders, recorder)
+			bridge := NewHostBridge(recorder.call)
+			m := NewManager(bridge)
+			m.retryInitial, m.retryMax = delay, 2*delay
+			stop, done := make(chan struct{}), make(chan struct{})
+			m.startRefreshLoop(cfg, catalog.New(cfg, bridge), time.Hour, stop, done, true)
+			defer func() { close(stop); <-done; bridge.WaitForInFlightForever() }()
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if len(recorders[0].seen()) != 1 || len(recorders[1].seen()) != 0 {
+			t.Fatalf("early retries = %d, %d", len(recorders[0].seen()), len(recorders[1].seen()))
+		}
+		time.Sleep(4 * time.Second)
+		synctest.Wait()
+		if len(recorders[0].seen()) != 1 || len(recorders[1].seen()) != 1 {
+			t.Fatalf("later retries = %d, %d", len(recorders[0].seen()), len(recorders[1].seen()))
+		}
+	})
 }

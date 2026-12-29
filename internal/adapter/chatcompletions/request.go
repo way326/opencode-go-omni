@@ -499,20 +499,27 @@ func responsesToChat(upstreamModel string, body []byte, ts *pluginapi.ThinkingSu
 			lastAssistantCarriesReasoning = false
 		case "reasoning":
 			if isDeepSeekModel(upstreamModel) {
-				// Filter before both pending and image-batch association.
+				// Filter before both pending reasoning and tool-batch association.
 				text := reasoningItemText(item)
 				if text == "" {
 					pendingReasoning = ""
 					continue
 				}
 				if target, ok := imageBridge.reasoningTargets[itemIndex]; ok {
-					index := callMessageIndexes[target]
+					index, found := callMessageIndexes[target]
+					if !found {
+						return nil, errclass.Translation("missing assistant message for reasoning tool batch")
+					}
 					out.Messages[index].ReasoningContent += text
 					if index == len(out.Messages)-1 {
 						lastAssistantCarriesReasoning = true
 					}
 				} else {
 					pendingReasoning += text
+					if imageBridge.independentReasoning[itemIndex] {
+						flushReasoning()
+						lastAssistantCarriesReasoning = false
+					}
 				}
 			}
 		case "web_search_call":
@@ -599,10 +606,15 @@ func reasoningItemText(item shared.RespItem) string {
 			}
 		}
 	}
+	content := b.String()
+	var summary strings.Builder
 	for _, part := range item.Summary {
-		b.WriteString(part.Text)
+		summary.WriteString(part.Text)
 	}
-	return b.String()
+	if content == summary.String() {
+		return content
+	}
+	return content + summary.String()
 }
 
 func reasoningItemID(responseID string) string {

@@ -17,12 +17,13 @@ import (
 // results as attributed user messages only after the entire tool batch closes.
 // No shared text-only decoder or other protocol route changes its contract.
 type toolImageBridge struct {
-	outputs          map[int]string
-	attachments      map[int][]ccMessage
-	reasoningTargets map[int]int
+	outputs              map[int]string
+	attachments          map[int][]ccMessage
+	reasoningTargets     map[int]int
+	independentReasoning map[int]bool
 }
 
-type toolImageBatch struct {
+type responsesToolBatch struct {
 	pending     map[string]bool
 	seen        map[string]bool
 	results     bool
@@ -34,17 +35,26 @@ type toolImageBatch struct {
 }
 
 func planToolImageBridge(items []shared.RespItem) (*toolImageBridge, *errclass.Error) {
-	bridge := &toolImageBridge{outputs: map[int]string{}, attachments: map[int][]ccMessage{}, reasoningTargets: map[int]int{}}
-	var batch *toolImageBatch
+	bridge := &toolImageBridge{outputs: map[int]string{}, attachments: map[int][]ccMessage{}, reasoningTargets: map[int]int{}, independentReasoning: map[int]bool{}}
+	var batch *responsesToolBatch
 	finish := func() *errclass.Error {
-		if batch != nil && len(batch.attachments) > 0 {
-			if batch.invalid || len(batch.pending) > 0 {
+		if batch == nil {
+			return nil
+		}
+		if batch.invalid || len(batch.pending) > 0 {
+			if len(batch.attachments) > 0 {
 				return errclass.Translation("image tool output requires a complete batch of uniquely paired tool calls and results")
 			}
-			bridge.attachments[batch.lastOutput] = batch.attachments
-			// Metadata inside a tool batch belongs to its assistant call, not
-			// a new assistant message interrupting the paired tool responses.
-			// Reasoning after the final output still belongs to the next turn.
+			for _, index := range batch.reasoning {
+				if !batch.results || index < batch.lastOutput {
+					bridge.independentReasoning[index] = true
+				}
+			}
+		} else {
+			if len(batch.attachments) > 0 {
+				bridge.attachments[batch.lastOutput] = batch.attachments
+			}
+			// Only reasoning before the final paired result belongs to this call.
 			for _, index := range batch.reasoning {
 				if index < batch.lastOutput {
 					bridge.reasoningTargets[index] = batch.firstCall
@@ -63,7 +73,7 @@ func planToolImageBridge(items []shared.RespItem) (*toolImageBridge, *errclass.E
 				}
 			}
 			if batch == nil {
-				batch = &toolImageBatch{pending: map[string]bool{}, seen: map[string]bool{}, firstCall: i}
+				batch = &responsesToolBatch{pending: map[string]bool{}, seen: map[string]bool{}, firstCall: i}
 			}
 			if strings.TrimSpace(item.CallID) == "" || batch.pending[item.CallID] {
 				batch.invalid = true

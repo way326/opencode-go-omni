@@ -18,10 +18,14 @@ type streamLifecycle struct {
 	downID     string
 	upstreamID string
 	started    time.Time
+	operation  uint64
 }
 
-func newStreamLifecycle(bridge *HostBridge, downID, upstreamID string, timeout time.Duration) *streamLifecycle {
+func newStreamLifecycle(bridge *HostBridge, downID, upstreamID string, timeout time.Duration, operation ...uint64) *streamLifecycle {
 	s := &streamLifecycle{bridge: bridge, downID: downID, upstreamID: upstreamID, started: time.Now()}
+	if len(operation) != 0 {
+		s.operation = operation[0]
+	}
 	// Hold the lock while publishing the timer so even an immediate deadline
 	// cannot race its initialization. Track the watchdog itself, including the
 	// gap before it enters a host callback, for safe plugin shutdown.
@@ -81,17 +85,8 @@ func (s *streamLifecycle) cleanup(errMsg string) {
 	}
 	upErr := s.bridge.StreamClose(s.upstreamID)
 	if downErr != nil || upErr != nil {
-		debugTrace("executor stream cleanup down_id=%q upstream_id=%q downstream_close_err=%q upstream_close_err=%q", s.downID, s.upstreamID, redactCloseError(downErr), redactCloseError(upErr))
+		debugTrace("executor op=%d phase=cleanup downstream_close_failed=%t upstream_close_failed=%t", s.operation, downErr != nil, upErr != nil)
 	}
-}
-
-// redactCloseError renders a host close-callback failure for the debug trace
-// without credentials; nil renders as empty.
-func redactCloseError(err error) string {
-	if err == nil {
-		return ""
-	}
-	return errclass.Redact(err.Error())
 }
 
 func (s *streamLifecycle) finish(errMsg, reason string) {
@@ -107,7 +102,7 @@ func (s *streamLifecycle) finish(errMsg, reason string) {
 		defer s.bridge.inFlight.Done()
 	}
 	defer s.bridge.unregisterStreamLifecycle(s)
-	debugTrace("executor stream finish down_id=%q upstream_id=%q reason=%s failed=%t elapsed_ms=%d", s.downID, s.upstreamID, reason, errMsg != "", time.Since(s.started).Milliseconds())
+	debugTrace("executor op=%d phase=finish reason=%s failed=%t elapsed_ms=%d", s.operation, reason, errMsg != "", time.Since(s.started).Milliseconds())
 	s.cleanup(errMsg)
 }
 
@@ -137,6 +132,6 @@ func (s *streamLifecycle) commitTerminal(payload []byte) {
 	if emitErr != nil {
 		errMsg = errclass.Redact("stream terminal emit failed: " + emitErr.Error())
 	}
-	debugTrace("executor stream finish down_id=%q upstream_id=%q reason=%s failed=%t elapsed_ms=%d", s.downID, s.upstreamID, "terminal", emitErr != nil, time.Since(s.started).Milliseconds())
+	debugTrace("executor op=%d phase=finish reason=%s failed=%t elapsed_ms=%d", s.operation, "terminal", emitErr != nil, time.Since(s.started).Milliseconds())
 	s.cleanup(errMsg)
 }

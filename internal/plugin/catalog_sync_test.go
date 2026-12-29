@@ -454,3 +454,46 @@ func (h *catalogSyncHost) addEntry(entry pluginapi.HostAuthFileEntry, data []byt
 	h.data[entry.Path] = append([]byte(nil), data...)
 	h.mu.Unlock()
 }
+
+func TestCatalogInputLimitChangesTriggerOnlyNecessarySaves(t *testing.T) {
+	path := `C:\auth\synthetic-input-limit.json`
+	digest := sha256.Sum256([]byte(testKey))
+	id := "opencode-go-key-" + hex.EncodeToString(digest[:])
+	host := newCatalogSyncHost([]pluginapi.HostAuthFileEntry{
+		{AuthIndex: "input-limit", ID: id, Type: ProviderID, Path: path, Name: id + ".json"},
+	}, map[string][]byte{
+		path: []byte(`{"type":"opencode-go","id":"` + id + `","api_key":"` + testKey + `"}`),
+	})
+	host.setModelsBody([]byte(testCatalogJSON))
+	m := NewManager(NewHostBridge(host.call))
+	t.Cleanup(func() { _, _ = m.HandleCall("plugin.shutdown", nil) })
+	if result := decodeEnv(t, mustHandle(t, m, pluginabi.MethodPluginRegister, lifecycleRequestBody(testValidYAML))); !result.OK {
+		t.Fatal(result.Error)
+	}
+	initial := len(host.saves())
+	original := mustCatalogRevision(t, m.servedModelInfos())
+	for _, tc := range []struct {
+		body      string
+		limit     int64
+		increment int
+	}{
+		{`{"data":[{"id":"glm-5.3","limit":{"input":1024}}]}`, 1024, 1},
+		{`{"data":[{"id":"glm-5.3","limit":{"input":1024}}]}`, 1024, 1},
+		{`{"data":[{"id":"glm-5.3","limit":{"input":-10}}]}`, 0, 2},
+	} {
+		host.setModelsBody([]byte(tc.body))
+		if result := decodeEnv(t, mustHandle(t, m, pluginabi.MethodPluginReconfigure, lifecycleRequestBody(testValidYAML))); !result.OK {
+			t.Fatal(result.Error)
+		}
+		models := m.servedModelInfos()
+		if len(models) != 1 || models[0].InputTokenLimit != tc.limit || models[0].ContextLength != 0 || models[0].MaxCompletionTokens != 0 {
+			t.Fatalf("unexpected projection: %+v", models)
+		}
+		if got := len(host.saves()); got != initial+tc.increment {
+			t.Fatalf("sync writes=%d want %d", got, initial+tc.increment)
+		}
+		if revision := mustCatalogRevision(t, models); (revision == original) != (tc.limit == 0) {
+			t.Fatalf("revision=%s original=%s limit=%d", revision, original, tc.limit)
+		}
+	}
+}

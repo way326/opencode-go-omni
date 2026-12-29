@@ -11,6 +11,7 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -128,6 +129,7 @@ type ModelRecord struct {
 	RouteSource  string
 	EndpointPath string
 	ContextLimit int64
+	InputLimit   int64
 	OutputLimit  int64
 	InputModes   []string
 	OutputModes  []string
@@ -359,10 +361,10 @@ type catalogSnapshot struct {
 	models []ModelRecord
 	// index maps both PublicID and UpstreamID to their record so ID
 	// resolution is O(1). A nil index denotes no snapshot.
-	index       map[string]ModelRecord
-	unsup       []UnsupportedModel
-	warns       []string
-	decodeWarns []string
+	index        map[string]ModelRecord
+	unsup        []UnsupportedModel
+	warns        []string
+	credentialID string
 }
 
 // New returns a Manager serving cfg through the host client.
@@ -393,7 +395,23 @@ func (m *Manager) SeedFrom(prev *Manager) {
 	if snapshot.index == nil {
 		return
 	}
-	rebuilt := m.buildSnapshot(snapshot.raw, snapshot.decodeWarns...)
+	// The previous discovery credential must still be in scope. Managers
+	// with no configured credentials on either side are used by the
+	// single-key Refresh API; those snapshots can still be reprojected.
+	if len(prev.cfg.APIKeys) > 0 || len(m.cfg.APIKeys) > 0 {
+		allowed := false
+		for _, key := range m.cfg.APIKeys {
+			if config.APIKeyCredentialID(key.Value) == snapshot.credentialID {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return
+		}
+	}
+	rebuilt := m.buildSnapshot(snapshot.raw)
+	rebuilt.credentialID = snapshot.credentialID
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.snapshot = rebuilt
@@ -428,9 +446,10 @@ func (m *Manager) refresh(ctx context.Context, keys []config.APIKey) (int, error
 			break
 		}
 		attempts++
-		entries, warns, err := m.fetch(ctx, key.Value)
+		entries, err := m.fetch(ctx, key.Value)
 		if err == nil {
-			snapshot := m.buildSnapshot(entries, warns...)
+			snapshot := m.buildSnapshot(entries)
+			snapshot.credentialID = config.APIKeyCredentialID(key.Value)
 			m.mu.Lock()
 			m.snapshot = snapshot
 			m.lastSuccess = time.Now()
@@ -443,16 +462,16 @@ func (m *Manager) refresh(ctx context.Context, keys []config.APIKey) (int, error
 			break
 		}
 	}
-	m.recordFailure(failure)
+	m.recordFailure(failure, len(keys) == 0)
 	return attempts, failure
 }
 
-func (m *Manager) fetch(ctx context.Context, apiKey string) ([]rawModel, []string, *refreshError) {
+func (m *Manager) fetch(ctx context.Context, apiKey string) ([]rawModel, *refreshError) {
 	if m.client == nil {
 		// Only direct construction can produce a nil host client
 		// (production always wires the bridge); fail loudly through the
 		// classified path instead of panicking inside Do.
-		return nil, nil, &refreshError{category: "host client unavailable"}
+		return nil, &refreshError{category: "host client unavailable"}
 	}
 	req := pluginapi.HTTPRequest{
 		Method: http.MethodGet,
@@ -464,55 +483,54 @@ func (m *Manager) fetch(ctx context.Context, apiKey string) ([]rawModel, []strin
 	}
 	resp, err := m.client.Do(ctx, req)
 	if err != nil {
-		return nil, nil, &refreshError{category: "network error"}
+		return nil, &refreshError{category: "network error"}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, &refreshError{category: fmt.Sprintf("http %d", resp.StatusCode), statusCode: resp.StatusCode}
+		return nil, &refreshError{category: fmt.Sprintf("http %d", resp.StatusCode), statusCode: resp.StatusCode}
 	}
 	budget := max(m.cfg.MaxResponseBytes, catalogBudgetFloor)
 	if int64(len(resp.Body)) > budget {
-		return nil, nil, &refreshError{category: "response exceeds max-response-bytes"}
+		return nil, &refreshError{category: "response exceeds max-response-bytes"}
 	}
 	var env struct {
 		Data json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(resp.Body, &env); err != nil {
-		return nil, nil, &refreshError{category: "invalid json"}
+		return nil, &refreshError{category: "invalid json"}
+	}
+	switch {
+	case bytes.Equal(bytes.TrimSpace(resp.Body), []byte("null")):
+		return nil, &refreshError{category: "null catalog object"}
+	case env.Data == nil:
+		return nil, &refreshError{category: "missing catalog data field"}
+	case bytes.Equal(env.Data, []byte("null")):
+		return nil, &refreshError{category: "null catalog data field"}
 	}
 	var entries []rawModel
-	var warns []string
-	if env.Data == nil {
-		// Key ABSENCE is upstream shape drift, never an intended clear:
-		// publish an empty catalog but leave a diagnostic.
-		// A present-but-empty array stays silent (tested-intended state).
-		warns = append(warns, `upstream catalog response missing "data" field`)
-	} else if err := json.Unmarshal(env.Data, &entries); err != nil {
-		return nil, nil, &refreshError{category: "invalid json"}
+	if err := json.Unmarshal(env.Data, &entries); err != nil {
+		return nil, &refreshError{category: "invalid catalog data array"}
 	}
-	return entries, warns, nil
+	return entries, nil
 }
 
 // recordFailure applies the stale policy once all fetch attempts have ended.
-func (m *Manager) recordFailure(failure *refreshError) {
+func (m *Manager) recordFailure(failure *refreshError, noKeys bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.lastFailure = time.Now()
 	m.lastError = failure.category
-	if !m.cfg.Catalog.StaleWhileUnavailable {
+	if !m.cfg.Catalog.StaleWhileUnavailable || noKeys {
 		m.snapshot = catalogSnapshot{}
 	}
 	m.stale = m.snapshot.index != nil
 }
 
 // buildSnapshot resolves decoded entries (FR-010 dedup, arch §5 route priority).
-// extraWarns are caller-supplied snapshot diagnostics (e.g. decode-level
-// shape-drift notices) recorded alongside the per-entry ones.
-func (m *Manager) buildSnapshot(entries []rawModel, extraWarns ...string) catalogSnapshot {
+func (m *Manager) buildSnapshot(entries []rawModel) catalogSnapshot {
 	models := make([]ModelRecord, 0, len(entries))
 	index := make(map[string]ModelRecord, len(entries)*2)
 	var unsup []UnsupportedModel
 	var warns []string
-	warns = append(warns, extraWarns...)
 	seen := make(map[string]bool, len(entries))
 	for _, e := range entries {
 		if e.ID == "" {
@@ -581,10 +599,12 @@ func (m *Manager) buildSnapshot(entries []rawModel, extraWarns ...string) catalo
 		}
 		contextLength := e.ContextLength
 		outputLimit := e.MaxOutputTokens
+		var inputLimit int64
 		if e.Limit != nil {
 			if e.Limit.Context > 0 {
 				contextLength = e.Limit.Context
 			}
+			inputLimit = max(0, e.Limit.Input)
 			if e.Limit.Output > 0 {
 				outputLimit = e.Limit.Output
 			}
@@ -597,6 +617,7 @@ func (m *Manager) buildSnapshot(entries []rawModel, extraWarns ...string) catalo
 			RouteSource:  d.source,
 			EndpointPath: endpoint,
 			ContextLimit: contextLength,
+			InputLimit:   inputLimit,
 			OutputLimit:  outputLimit,
 			InputModes:   inputModes,
 			OutputModes:  outputModes,
@@ -626,7 +647,7 @@ func (m *Manager) buildSnapshot(entries []rawModel, extraWarns ...string) catalo
 		index[rec.PublicID] = rec
 		index[rec.UpstreamID] = rec
 	}
-	return catalogSnapshot{raw: entries, models: models, index: index, unsup: unsup, warns: warns, decodeWarns: extraWarns}
+	return catalogSnapshot{raw: entries, models: models, index: index, unsup: unsup, warns: warns}
 }
 
 // protocolEnabled reports whether the resolved route's protocol flag is on

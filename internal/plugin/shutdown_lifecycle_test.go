@@ -98,6 +98,7 @@ func TestShutdownGateWaitsForCallbackAndAllowsFreshRegistration(t *testing.T) {
 	shutdownDone := startShutdown(m)
 	waitBridgeClosing(t, m.bridge)
 	requireShutdownBlocked(t, shutdownDone)
+	assertShutdownDiagnostic(t, m, "host_work", 1)
 	response, err := m.HandleCall(pluginabi.MethodAuthIdentifier, nil)
 	if err != nil || decodeEnv(t, response).Error == nil || decodeEnv(t, response).Error.Code != "plugin_shutting_down" {
 		t.Fatalf("new RPC during drain = %s, err=%v; want plugin_shutting_down", response, err)
