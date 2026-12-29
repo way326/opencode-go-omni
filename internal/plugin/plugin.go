@@ -24,7 +24,7 @@ const ProviderID = "opencode-go"
 // pluginName / pluginVersion are reported in registration metadata.
 const (
 	pluginName    = "opencode-go-omni"
-	pluginVersion = "0.2.6"
+	pluginVersion = "0.2.7"
 )
 
 // githubRepoURL satisfies the host's validPlugin gate (host.go
